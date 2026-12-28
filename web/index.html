@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mario Relay · 数字分身</title><link rel="stylesheet" href="/style.css"><script defer src="/ui.js"></script></head>
+<body><aside class="sidebar">
+<div class="brand"><span class="logo">M<span>.</span></span><div><b>MARIO RELAY</b><small>PUBLIC PREVIEW / 08</small></div></div>
+<div class="nav-label">工作空间</div><nav id="nav"><button data-page="overview" class="active"><span>◈</span>控制台</button><button data-page="contacts"><span>◎</span>联系人与话题</button><button data-page="memory"><span>▤</span>关系记忆</button><button data-page="reviews"><span>⋯</span>待复核 <em id="badge">0</em></button><button data-page="audit"><span>≋</span>审计记录</button></nav>
+<div class="sidebar-end"><div class="mini-status"><i></i> 本地隔离环境</div><small>合成事件 · 模擬發件箱<br>無外部發送通道</small></div></aside>
+<main><header><div><div class="eyebrow">LOCAL / RELAY</div><h1 id="title">数字分身控制台</h1></div><div class="head-actions"><span class="pill" id="mode">● 已停止</span><button class="primary" id="start">啟動演練</button><button class="danger" id="stop">紧急停止</button></div></header>
+<div class="notice"><span class="notice-icon">i</span><div><b>本機演練</b> · 不連接真實會話。<span>下方白名单和记忆仅用于演练。</span></div></div>
+<div id="alert" role="status" aria-live="polite"></div>
+<section id="overview" class="page active">
+<article class="panel" id="modelPanel">
+<div class="panel-head"><div><h3>Codex CLI · 合成短答評測</h3><p>只提交 7 條內建 AIGC 題到已登入的 OpenAI 帳號，會消耗用量。不讀會話、輸入框或本機設定內容。</p></div><span id="net8" class="tag">未載入</span></div>
+<label><input id="consent" type="checkbox"> 允許本次使用 Codex 執行這 7 題</label>
+<div class="two"><button class="secondary" id="warm8" disabled>測試模型</button><button class="danger" id="cool8">停止模型</button></div>
+<p id="engine8"></p><div id="modelRows"></div></article>
+<article class="panel" id="planPanel">
+<div class="panel-head"><div><h3>獨立視窗佈局</h3><p>只試算目前螢幕的工作區，不列出其他會話、不移動視窗。不支援跨桌面收發。</p></div><span class="tag">預覽</span></div>
+<div class="two"><select id="windows8" aria-label="視窗數"><option value="3">3 個視窗</option><option value="4">4 個視窗</option><option value="5">5 個視窗</option><option value="6">6 個視窗</option></select><button class="secondary" id="plan8">按此螢幕試算</button></div>
+<p id="planText"></p><div id="tiles8"></div><small>依瀏覽器回報的 DPI 及可用工作區估算，縮放會影響結果。最小寬度 300 邏輯像素，實際限制以應用程式為準。</small></article>
+<article class="panel lower"><h3>自动处理自测 · 仅模拟发件箱</h3>
+<p>lab-self → studio-a · 动画 · 固定角色板样例 · 10 秒内限 1 条 · 页面失焦撤销</p>
+<div class="two"><button class="primary" id="stage">运行一次自动测试</button><button class="danger" id="cancel">撤销待发</button></div>
+<p id="lab" role="status"></p></article>
+<div class="metrics"><div><label>授权联系人</label><strong id="nContacts">—</strong><small>仅指定对象</small></div><div><label>模拟发送</label><strong id="nSent">—</strong><small>本次会话</small></div><div><label>等待复核</label><strong id="nPending">—</strong><small>敏感 / 无足够证据</small></div><div><label>已记录决策</label><strong id="nAudit">—</strong><small>持久化哈希审计</small></div></div>
+<div class="section-label"><h2>实时演练</h2><span>TEST WORKSPACE</span></div>
+<div class="work-grid"><article class="panel"><div class="panel-head"><div><h3>消息模拟器</h3><p>从指定窗口注入模拟事件</p></div><span class="tag">INPUT</span></div>
+<label for="scenario">快捷测试</label><div class="scenarios" id="scenarios"></div>
+<form id="eventForm"><div class="two"><div><label for="contact">联系人 / ID</label><select id="contact"></select></div><div><label for="kind">会话类型</label><select id="kind"><option value="direct">私聊</option><option value="group">群聊</option></select></div></div>
+<label for="text">消息内容</label><textarea id="text" rows="4" maxlength="4000" placeholder="输入一条测试消息"></textarea><div class="two"><div><label for="age">消息年龄（秒）</label><input id="age" type="number" min="-86400" max="86400" value="0"></div><div><label for="eventId">事件 ID（选填）</label><input id="eventId" placeholder="自动生成；重复测试可自填" maxlength="100"></div></div><button class="primary wide" type="submit">执行决策 <span>↗</span></button></form></article>
+<article class="panel result"><div class="panel-head"><div><h3>决策轨迹</h3><p>输入 → 授权 → 记忆 → 输出</p></div><span class="tag">TRACE</span></div><div id="trace" class="empty"><div class="empty-icon">◈</div><p>等待第一条模拟消息</p><small>先启动模拟，再选择场景执行。</small></div></article></div>
+<article class="panel lower"><div class="panel-head"><div><h3>会话事件</h3><p>本次运行的最近消息与处理结果</p></div><span class="tag">SESSION ONLY</span></div><div id="session"></div></article></section>
+<section id="contacts" class="page"><div class="section-label"><h2>授权对象</h2><span>ALLOWLIST</span></div><div id="contactCards" class="card-list"></div><article class="panel lower"><div class="panel-head"><h3>新增 / 修改联系人</h3></div><form id="contactForm"><div class="two"><div><label for="cid">稳定 ID</label><input id="cid" required placeholder="例如 studio-c"></div><div><label for="cname">名称</label><input id="cname" required placeholder="显示名称"></div></div><label for="cmode">回复模式</label><select id="cmode"><option value="auto">自动模拟回复</option><option value="manual">仅进入复核队列</option></select><div class="two"><div><label for="canimation">动画关键词（逗号分隔）</label><input id="canimation" placeholder="动画,角色板"></div><div><label for="cengineering">工程关键词（逗号分隔）</label><input id="cengineering" placeholder="测试,工作流"></div></div><button class="primary" type="submit">保存授权范围</button></form></article><article class="panel lower"><h3>事件时效</h3><form id="ttlForm" class="row"><label for="ttl">有效窗口（秒）</label><input id="ttl" type="number" min="30" max="86400" required><button class="secondary">保存</button></form></article></section>
+<section id="memory" class="page"><div class="section-label"><h2>记忆证据库</h2><span>SCOPED MEMORY</span></div><div id="memoryCards" class="card-list"></div><article class="panel lower"><h3>新增记忆</h3><p>新增条目默认为未核验，点击核验后才能参与召回。不要输入秘密或真实私人聊天。</p><form id="memoryForm"><div class="two"><div><label for="mscope">可用范围</label><select id="mscope"></select></div><div><label for="mtopic">主题</label><select id="mtopic"><option value="animation">动画制作</option><option value="engineering">工程工作流</option></select></div></div><label for="mtext">记忆内容</label><textarea id="mtext" maxlength="500" rows="3" required></textarea><button class="primary">新增待核验记忆</button></form></article></section>
+<section id="reviews" class="page"><div class="section-label"><h2>待复核队列</h2><span>HUMAN REVIEW</span></div><article class="panel"><p>复核仅标记处理状态，不会绕过门禁或把敏感事项发送出去。</p><div id="reviewList"></div></article></section>
+<section id="audit" class="page"><div class="section-label"><h2>持久化决策日志</h2><span>LOCAL AUDIT</span></div><article class="panel"><p>原始消息不落地；保存事件 ID、联系人和消息哈希、结果与证据 ID。</p><div id="auditList"></div></article></section>
+<footer><span>Mario Relay · Public Preview</span><span>LOCAL TEST CONSOLE / NO LIVE MESSAGING</span></footer></main></body></html>

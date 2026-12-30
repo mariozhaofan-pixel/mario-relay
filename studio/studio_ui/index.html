@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Mario Studio · 数字分身控制台</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><span>m</span></div>
+        <div><div class="brand-name">mario<span>studio</span></div><div class="brand-caption">数字分身控制台</div></div>
+      </div>
+      <nav class="nav-list">
+        <button class="nav-item is-active" data-view="live" type="button"><span class="nav-icon" data-icon="radio"></span><span>实时监测</span><span class="nav-ping"></span></button>
+        <button class="nav-item" data-view="identity" type="button"><span class="nav-icon" data-icon="spark"></span><span>身份设定</span></button>
+        <button class="nav-item" data-view="usage" type="button"><span class="nav-icon" data-icon="chart"></span><span>用量与限额</span></button>
+        <button class="nav-item" data-view="library" type="button"><span class="nav-icon" data-icon="library"></span><span>知识与记忆</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="provider-line"><span class="provider-dot"></span><span id="providerState">Grok API 配置</span><span class="provider-model" id="sideModel">—</span></div>
+        <button class="image-service-line is-checking" id="imageServiceLine" type="button" title="OPENLUX · gpt-image-2.6-flare" aria-label="Image 2.6 · 检查中"><span class="image-service-dot"></span><span>Image 2.6 · <span id="imageServiceState">检查中</span></span></button>
+        <div class="sidebar-note">你的选择决定读取与发送边界</div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="crumb"><span id="crumbLabel">实时监测</span><span class="crumb-sep">/</span><span class="crumb-muted">Mario Studio</span></div>
+        <div class="top-actions">
+          <div class="health" id="healthBadge"><span class="health-dot"></span><span id="healthText">连接中</span></div>
+          <button class="pause-button" id="pauseBtn" type="button"><span data-icon="pause"></span><span id="pauseLabel">暂停监听</span></button>
+          <span class="avatar" aria-hidden="true">M</span>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <section class="view is-visible" id="view-live" data-view-panel="live">
+          <div class="hero-row">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-dot"></span>LIVE CONTROL</div>
+              <h1>把哪些窗口交给 Mario？</h1>
+              <p class="lede">Mario 按你的身份设定聊天，需要创作时读取编剧或导演 Skill。</p>
+            </div>
+            <div class="hero-metrics" id="heroMetrics"><div><strong>—</strong><span>可读窗口</span></div><div><strong>—</strong><span>已选窗口</span></div><div class="hero-model-metric"><strong>—</strong><span>当前模型</span></div></div>
+          </div>
+
+          <div class="takeover-note" id="takeoverNote">
+            <span class="note-icon" data-icon="handoff"></span>
+            <div><strong id="takeoverHeading">等待微信独立窗口</strong><span id="takeoverCopy">保留当前勾选，窗口恢复后只处理新消息。</span><span class="note-capabilities" id="studioCapabilities">按需角色未挂载 · RAG 未就绪</span></div>
+            <span class="note-status"><span class="note-status-dot"></span><span id="engineLabel">等待后端状态</span></span>
+          </div>
+
+          <div class="section-toolbar">
+            <div class="toolbar-left"><span class="section-title">微信独立窗口</span><span class="window-count" id="windowCount">0</span></div>
+            <div class="toolbar-right">
+              <label class="search-box"><span data-icon="search"></span><input id="windowSearch" type="search" placeholder="搜索窗口" autocomplete="off"></label>
+              <div class="filter-group" role="group" aria-label="筛选窗口">
+                <button class="filter is-active" data-filter="all" type="button">全部</button><button class="filter" data-filter="dm" type="button">私聊</button><button class="filter" data-filter="group" type="button">群聊</button>
+              </div>
+            </div>
+          </div>
+          <div class="group-cadence-control panel" id="groupCooldownControl" data-enabled="false">
+            <div class="group-cadence-copy"><strong>群聊省话模式</strong><span id="groupCooldownCopy">收到消息就判断是否回复。开启后，回复后的 10 秒内合并普通群消息。</span></div>
+            <div class="group-cadence-state"><span id="groupCooldownStatus" role="status">实时回复</span><label class="switch group-cadence-switch"><input id="groupCooldownToggle" type="checkbox" aria-label="群聊省话模式" aria-describedby="groupCooldownCopy"><span class="switch-track"></span></label></div>
+          </div>
+          <div class="window-grid" id="windowGrid" aria-live="polite"></div>
+          <div class="empty-state is-hidden" id="windowEmpty"><span data-icon="inbox"></span><strong>等待微信独立窗口</strong><span>保留当前勾选，窗口恢复后只处理新消息。</span></div>
+
+          <div class="activity-head"><span class="section-title">最近活动</span><span class="activity-live"><span class="live-dot"></span>实时</span></div>
+          <div class="activity-list" id="activityList"></div>
+          <div class="activity-empty is-hidden" id="activityEmpty">暂无活动记录</div>
+        </section>
+
+        <section class="view" id="view-usage" data-view-panel="usage">
+          <div class="page-intro usage-intro">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-dot"></span>USAGE & LIMITS</div>
+              <h1>用量与限额</h1>
+              <p class="lede">按本机日期统计用量和美元费用，只读取本地记录。</p>
+            </div>
+            <div class="usage-day-tools">
+              <button class="outline-button usage-day-button" id="usagePreviousDay" type="button" aria-label="前一天">‹</button>
+              <label class="usage-date-control"><span id="usageDayLabel">今天</span><input id="usageDate" type="date" aria-label="选择统计日期"></label>
+              <button class="outline-button usage-day-button" id="usageNextDay" type="button" aria-label="后一天">›</button>
+              <button class="outline-button" id="usageTodayButton" type="button">回到今天</button>
+            </div>
+          </div>
+          <div class="usage-summary panel">
+            <div class="usage-summary-head"><strong>当天用量</strong><span class="usage-started" id="usageStartedOn"></span></div>
+            <div class="usage-provider-grid usage-total-grid" id="usageTotals"><div class="usage-loading-label">正在读取用量…</div></div>
+            <div class="usage-compare">
+              <table aria-label="各窗口当日用量">
+                <thead><tr><th>窗口</th><th>Grok Token</th><th>Grok 费用</th><th>OpenLux Token</th><th>生图提交</th><th>OpenLux 费用</th><th aria-label="设置"></th></tr></thead>
+                <tbody id="usageBreakdown"></tbody>
+                <tfoot id="usageUnattributed" class="is-hidden"></tfoot>
+              </table>
+            </div>
+            <p id="usageHistoryNote" class="is-hidden"></p>
+          </div>
+          <div class="usage-report-warning is-hidden" id="usageReportWarning" role="status"></div>
+          <div class="usage-section-head">
+            <div><span class="section-title">窗口明细与限额</span><span class="usage-section-note">每分钟按最近 60 秒计算。同一轮的工具调用和重试只占一轮，复用成图不占生图额度。</span></div>
+            <span class="usage-error is-hidden" id="usageError"></span>
+          </div>
+          <div class="usage-window-list" id="usageWindowList"></div>
+          <div class="empty-state is-hidden" id="usageEmpty"><span data-icon="inbox"></span><strong>暂无窗口</strong><span>已打开或有本地用量记录的窗口会显示在这里。</span></div>
+        </section>
+
+        <section class="view" id="view-identity" data-view-panel="identity">
+          <div class="page-intro"><div class="eyebrow"><span class="eyebrow-dot"></span>IDENTITY</div><h1>设定分身的表达方式</h1><p class="lede">身份设定是默认表达层。知识库和实时上下文会补充判断，不会替代你的声音。</p></div>
+          <div class="identity-layout">
+            <div class="panel persona-panel"><div class="panel-kicker">当前身份设定</div><textarea id="personaInput" rows="11" maxlength="2000" placeholder="写下分身所代表的身份、语气、边界与习惯…"></textarea><div class="form-foot"><span class="char-count" id="personaCount">0 / 2000</span><button class="primary-button small" id="personaSave" type="button">保存设定</button></div></div>
+          <div class="identity-side"><div class="panel adaptive-panel"><div class="panel-title-row"><div><div class="panel-kicker">动态记忆</div><h3>让人设持续生长</h3></div><label class="switch"><input id="adaptiveToggle" type="checkbox"><span class="switch-track"></span></label></div><p>按当前窗口检索聊天记录和已授权知识。不同群聊与私聊各自保存上下文，回复确认后再写入记忆。</p><div class="adaptive-stats"><div><strong id="memoryStat">—</strong><span>条记忆</span></div><div><strong id="knowledgeStat">—</strong><span>个知识条目</span></div></div></div><div class="panel voice-panel"><div class="panel-kicker">表达预览 · 仅使用已保存的身份</div><div class="voice-preview"><span class="preview-avatar">M</span><div><div class="preview-meta">Mario · 数字分身</div><div class="preview-text" id="voicePreview">开源项目跑不起来，怎么排查？</div></div></div><button class="outline-button" id="voiceTest" type="button">试说一句</button></div>
+          <div class="panel routing-panel"><div class="panel-title-row"><div><div class="panel-kicker">GROK ROUTING</div><h3>模型路由</h3></div><select id="modelRouteMode" aria-label="模型路由"><option value="main">始终使用主模型</option><option value="auto">自动分流</option></select></div><p>默认由主模型处理对话、看图和 Skill。选择自动分流后，轻量文字可用 Grok 4.3。生图和改图使用 OpenLux Image 2.6。</p><span class="routing-state" id="routingState">正在读取路由状态…</span></div></div>
+          </div>
+        </section>
+
+        <section class="view" id="view-library" data-view-panel="library">
+          <div class="page-intro library-intro"><div><div class="eyebrow"><span class="eyebrow-dot"></span>MEMORY & RAG</div><h1>知识与记忆</h1><p class="lede">检索已授权的资料、手动笔记和回显确认后积累的记忆。</p></div><button class="outline-button" id="addKnowledgeBtn" type="button"><span data-icon="plus"></span>添加知识</button></div>
+          <div id="ragSummary" class="rag-summary" aria-live="polite"></div>
+          <section class="portrait-panel panel" aria-label="本人角色板">
+            <div class="portrait-copy"><span class="panel-kicker">MARIO PORTRAIT</span><strong>本人角色板</strong><span>选择你有权使用的本人角色板。原图保存在本机，生成肖像时会交给图片模型。</span></div>
+            <div class="portrait-actions"><span id="portraitState" class="portrait-state">正在读取…</span><label class="outline-button portrait-select">选择或更换<input id="portraitInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"></label></div>
+          </section>
+          <div class="library-toolbar"><label class="search-box library-search"><span data-icon="search"></span><input id="librarySearch" type="search" placeholder="搜索知识、记忆和公开仓库" autocomplete="off"></label><select id="libraryScope" aria-label="按窗口筛选"><option value="*">全部窗口</option></select><div class="library-count" id="libraryCount">—</div></div>
+          <details class="public-repos panel is-hidden" id="publicReposPanel" aria-label="GitHub 公开仓库索引">
+            <summary class="public-repos-head"><div><span class="panel-kicker">PUBLIC GITHUB INDEX</span><strong>公开仓库</strong><span class="public-repos-note">本机索引，提问更新时按需联网核验</span></div><span class="public-repos-meta" id="publicReposMeta">—</span></summary>
+            <div class="public-repos-list" id="publicReposList"></div>
+          </details>
+          <section class="role-skills" id="roleSkills" aria-label="本轮按需 Skill"></section>
+          <section class="context-panel" id="contextPanel" aria-label="本机原文记录">
+            <div class="context-head"><div><span class="panel-kicker">LOCAL TRANSCRIPT</span><strong>本机原文</strong><span class="context-note">按窗口保存完整聊天原文，明文留在本机，供 Grok 检索</span></div><div class="context-count" id="contextCount">—</div></div>
+            <div class="context-toolbar"><label class="search-box context-search"><span data-icon="search"></span><input id="contextSearch" type="search" placeholder="搜索当前窗口原文" autocomplete="off"></label><span class="context-scope" id="contextScopeLabel">选择一个已勾选窗口</span></div>
+            <div class="context-list" id="contextList"></div><div class="context-empty is-hidden" id="contextEmpty">当前窗口还没有本机原文</div><button class="outline-button context-more is-hidden" id="contextMore" type="button">读取更早原文</button>
+          </section>
+          <div class="library-list" id="libraryList"></div><div class="empty-state is-hidden" id="libraryEmpty"><span data-icon="bookmark"></span><strong>没有匹配的条目</strong><span>试试其他关键词或窗口。</span></div>
+          <div class="memory-danger"><div><strong>清除某个窗口的本机记录</strong><span>同时清除本机原文与动态记忆，不影响微信历史消息。</span></div><button class="danger-button" id="forgetBtn" type="button">选择窗口后清除</button></div>
+        </section>
+      </main>
+<div class="apply-bar" id="applyBar"><div class="apply-copy"><strong id="applyCount">0 个窗口将获得完整权限</strong><span>仅回复新消息 · 不覆盖人类草稿</span></div><label class="idle-option"><input id="idleSwitch" type="checkbox" disabled><span class="mini-check"></span><span id="focusPolicy">仅在目标已位于前台时发送</span></label><button class="primary-button" id="applyBtn" type="button"><span>应用选择</span><span data-icon="arrow"></span></button></div>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <dialog class="knowledge-dialog spool-dialog" id="spoolDialog" aria-labelledby="spoolHeading">
+    <form method="dialog">
+      <div class="dialog-head"><div><div class="panel-kicker">本地暂存</div><h2 id="spoolHeading"></h2></div><button class="dialog-close" aria-label="关闭" type="submit">×</button></div>
+      <p>仅显示当前窗口最近 30 份文件。已完成的文件保留 7 天，另存不会触发发送。</p>
+      <div id="spoolList" aria-live="polite"></div>
+    </form>
+  </dialog>
+  <dialog class="knowledge-dialog" id="knowledgeDialog"><form method="dialog" id="knowledgeForm"><div class="dialog-head"><div><div class="panel-kicker">NEW KNOWLEDGE</div><h2>添加知识</h2></div><button class="dialog-close" value="cancel" aria-label="关闭" type="submit">×</button></div><label class="dialog-label">写入范围<select id="knowledgeScope"><option value="*">所有窗口共享（仅填可公开内容）</option></select></label><label class="dialog-label">内容<textarea id="knowledgeInput" rows="5" maxlength="2000" placeholder="例如：Mario 喜欢用短句回答技术问题。"></textarea></label><div class="dialog-foot"><button class="outline-button" value="cancel" type="submit">取消</button><button class="primary-button" id="knowledgeSave" value="default" type="submit">写入知识库</button></div></form></dialog>
+  <script id="ragCatalog" type="application/json">{"available":false,"cards":[]}</script>
+  <script src="app.js" defer></script>
+</body>
+</html>

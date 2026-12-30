@@ -1,0 +1,38 @@
+[
+  {
+    "id": "EXAMPLE-SELF-ENGINEERING-001",
+    "audience": "SELF",
+    "scope": "engineering",
+    "aliases": ["示例工程偏好", "example engineering preference"],
+    "decision": "替换为允许使用的工程原则或可验证结论。",
+    "evidence": "填写公开文档、仓库链接或可复核说明。",
+    "freshness": "YYYY-MM-DD"
+  },
+  {
+    "id": "EXAMPLE-PRIMARY-GROUP-MEDIA-001",
+    "audience": "PRIMARY_GROUP",
+    "scope": "media",
+    "aliases": ["示例群创作偏好", "example group media preference"],
+    "decision": "替换为允许在该受众范围使用的创作偏好。",
+    "evidence": "填写公开作品、教程或可复核来源。",
+    "freshness": "YYYY-MM-DD"
+  },
+  {
+    "id": "EXAMPLE-SECONDARY-GROUP-GENERAL-001",
+    "audience": "SECONDARY_GROUP",
+    "scope": "general",
+    "aliases": ["示例受众资料", "example audience note"],
+    "decision": "替换为该受众允许使用的公开资料。",
+    "evidence": "填写公开来源或可复核说明。",
+    "freshness": "YYYY-MM-DD"
+  },
+  {
+    "id": "EXAMPLE-EXTRA-GROUP-STYLE-001",
+    "audience": "EXTRA_GROUP",
+    "scope": "style",
+    "aliases": ["示例表达偏好", "example style preference"],
+    "decision": "替换为该受众允许使用的表达偏好。",
+    "evidence": "填写公开规范或可复核来源。",
+    "freshness": "YYYY-MM-DD"
+  }
+]

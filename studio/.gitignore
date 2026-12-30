@@ -1,0 +1,7 @@
+.cache/
+build/
+*.exe
+*.dll
+*.pdb
+*.nupkg
+*.log

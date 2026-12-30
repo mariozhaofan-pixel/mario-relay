@@ -1,0 +1,12 @@
+{
+  "assistant_name": "<分身的显示名称>",
+  "persona": "<你的身份、表达习惯、擅长领域和公开边界，也可以启动后在身份设定页填写>",
+  "owner_title": "<主人私聊独立窗口的完整标题>",
+  "group_title": "<主群独立窗口的完整标题>",
+  "secondary_group_title": "<第二个群的完整标题，可留空>",
+  "extra_group_title": "<第三个群的完整标题，可留空>",
+  "mention_aliases": ["<群里实际被 @ 的昵称，不含 @>", "<另一个昵称，可删除>"],
+  "github_owner": "<用于索引公开仓库的 GitHub 用户名，可留空>",
+  "weixin_files": "<微信文件根目录，默认使用当前用户目录下的 xwechat_files>",
+  "model": "grok-4.7"
+}

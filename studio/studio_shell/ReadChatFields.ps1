@@ -16,11 +16,80 @@ $imageView=New-Object System.Windows.Automation.PropertyCondition($a::ClassNameP
 $referView=New-Object System.Windows.Automation.PropertyCondition($a::ClassNameProperty,'mmui::ChatBubbleReferItemView')
 $mediaView=New-Object System.Windows.Automation.OrCondition($imageView,$referView)
 $echoView=New-Object System.Windows.Automation.OrCondition($where,$mediaView)
+$packetView=New-Object System.Windows.Automation.PropertyCondition($a::ClassNameProperty,'mmui::ChatBubbleItemView')
+$redMask=New-Object System.Windows.Automation.PropertyCondition($a::ClassNameProperty,'mmui::RedEnvelopeMaskView')
+$redCover=New-Object System.Windows.Automation.PropertyCondition($a::ClassNameProperty,'mmui::PayRedEnvelopeCoverView')
+$redButton=New-Object System.Windows.Automation.PropertyCondition($a::ClassNameProperty,'mmui::XButton')
 while($null -ne ($operation=[Console]::ReadLine())){
     try {
         $window=$a::FromHandle([IntPtr]$HandleValue)
         $c=$window.Current
         if($p.HasExited -or $c.ProcessId -ne $OwnerProcess -or $c.NativeWindowHandle -ne $HandleValue -or $c.ClassName -cne 'mmui::ChatSingleWindow'){exit 3}
+        if($operation -match '^packet-detail ([0-9]+)$'){
+            $handle=[long]$Matches[1]
+            $detail=$a::FromHandle([IntPtr]$handle)
+            $d=$detail.Current
+            if($d.ProcessId -ne $OwnerProcess -or $d.NativeWindowHandle -ne $handle -or $d.IsOffscreen -or
+                $d.ClassName -cnotin @('mmui::PayRedEnvelopDetailWindow','mmui::PayRedEnvelopeDetailWindow')){throw 'not packet detail'}
+            $scope=[System.Windows.Automation.TreeScope]::Descendants
+            $info=$detail.FindFirst($scope,(New-Object System.Windows.Automation.PropertyCondition($a::ClassNameProperty,'mmui::PayRedEnvelopeDetailView')))
+            if(!$info -or $info.Current.IsOffscreen -or $info.Current.ProcessId -ne $OwnerProcess){throw 'detail changed'}
+            [Console]::WriteLine('{"detail":true}')
+            continue
+        }
+        if($operation -eq 'packet-panel'){
+            $scope=[System.Windows.Automation.TreeScope]::Descendants
+            $mask=$window.FindFirst($scope,$redMask)
+            $reply=@{visible=$false}
+            if($mask -and !$mask.Current.IsOffscreen -and $mask.Current.ProcessId -eq $OwnerProcess){
+                $reply.visible=$true
+                $cover=$window.FindFirst($scope,$redCover)
+                if($cover -and !$cover.Current.IsOffscreen -and $cover.Current.ProcessId -eq $OwnerProcess){
+                    $reply.cover=$true
+                    $reply.id=($cover.GetRuntimeId() -join '.')
+                    $panel=[System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($cover)
+                    $inside=$cover.Current.BoundingRectangle
+                    if($panel.Current.ClassName -ceq 'mmui::XView'){
+                        foreach($node in $panel.FindAll($scope,$redButton)){
+                            $b=$node.Current
+                            if($b.ProcessId -ne $OwnerProcess -or $b.IsOffscreen -or !$b.IsEnabled -or
+                               $b.ControlType -ne [System.Windows.Automation.ControlType]::Button){continue}
+                            $box=$b.BoundingRectangle
+                            $x=$box.Left+$box.Width/2
+                            $y=$box.Top+$box.Height/2
+                            $point=@{x=[int]($x-$c.BoundingRectangle.Left);y=[int]($y-$c.BoundingRectangle.Top)}
+                            if($inside.Contains($x,$y) -and $b.Name -cin @('拆开','拆開','開','开','Open') -and
+                               $box.Width -ge 48 -and $box.Width -le 120 -and [math]::Abs($box.Width-$box.Height) -le 3){
+                                $reply.open=$point
+                            }elseif($y -gt $inside.Bottom -and $b.Name -cin @('关闭','關閉','Close')){
+                                $reply.close=$point
+                            }
+                        }
+                    }
+                }
+            }
+            [Console]::WriteLine((ConvertTo-Json -InputObject $reply -Depth 4 -Compress))
+            continue
+        }
+        if($operation -eq 'packets'){
+            $cards=@()
+            foreach($item in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$packetView)){
+                $s=$item.Current
+                if($s.ProcessId -ne $OwnerProcess -or $s.IsOffscreen -or !$s.IsEnabled -or
+                   $s.ControlType -ne [System.Windows.Automation.ControlType]::ListItem -or
+                   !$s.AutomationId.EndsWith('chat_bubble_item_view') -or
+                   $s.Name -cnotmatch '(?:^|\s)(?:微信红包|微信紅包|WeChat Red Packet|WeChat Red Envelope)\s*$'){continue}
+                $id=$item.GetRuntimeId() -join '.'
+                $claimed=$s.Name -cmatch '\s(?:已领取|已領取|Claimed|Opened)\s(?:微信红包|微信紅包|WeChat Red Packet|WeChat Red Envelope)\s*$'
+                $done=$claimed -or $s.Name -match '\s(?:已领完|已領完|已被领完|已被領完|已抢完|已搶完|已过期|已過期|已失效|已退回|Expired|Fully claimed)\s'
+                $mobile=$s.Name -match '在手机|在手機|用手机|用手機|on your phone'
+                $y=[int]($s.BoundingRectangle.Top-$c.BoundingRectangle.Top)
+                $h=[int]$s.BoundingRectangle.Height
+                $cards+=[pscustomobject]@{id=$id;y=$y;h=$h;done=$done;claimed=$claimed;mobile=$mobile}
+            }
+            [Console]::WriteLine((ConvertTo-Json -InputObject @{cards=$cards} -Depth 4 -Compress))
+            continue
+        }
         if($operation -match '^empty-main ([0-9]+)$'){
             $handle=[long]$Matches[1]
             $main=$a::FromHandle([IntPtr]$handle)

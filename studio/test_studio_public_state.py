@@ -58,6 +58,7 @@ class _Channel:
         self.weixin_folder = True
         self.stop = threading.Event()
         self.last_image = {}
+        self.red_packets = SimpleNamespace(counts={})
         self.waiting_references = {}
         self.baseline = True
         self.header_missing_at = None
@@ -104,7 +105,7 @@ def _synthetic_studio(root: Path, trace: _TraceLock, calls):
             time.sleep(0.001)
             return {"count": 3, "updatedAt": 1.0, "openTasks": 0}
 
-    studio.runtime = SimpleNamespace(lock=trace, channels=channels, group_cooldown=False,
+    studio.runtime = SimpleNamespace(lock=trace, channels=channels, group_cooldown=False, auto_open_packets=False,
                                      receipts=Receipts(), events=[], clock=lambda: 0.0)
     studio.discover = lambda: targets
     studio.legacy = SimpleNamespace(status=lambda: {}, healthy=lambda _: True)
@@ -141,6 +142,18 @@ class PublicStateTests(unittest.TestCase):
         self.assertTrue(all(row["lastReceipt"]["phase"] == "CONFIRMED" for row in state["windows"]))
         self.assertTrue(all(row["context"]["count"] == 3 for row in state["windows"]))
         self.assertEqual([name for name, held in self.calls if held], [])
+
+    def test_packet_events_update_without_reloading_chat_metadata(self):
+        before = self.studio.state()
+        self.assertFalse(before["autoOpenPackets"])
+        self.assertEqual([row["redPackets"] for row in before["windows"]], [{}, {}])
+        self.studio.runtime.auto_open_packets = True
+        self.studio.runtime.channels["group-scope"].red_packets.counts = {"seen": 1, "claimed": 1}
+        after = self.studio.state()
+        self.assertTrue(after["autoOpenPackets"])
+        self.assertEqual([row["redPackets"] for row in after["windows"]], [{}, {"seen": 1, "claimed": 1}])
+        self.assertEqual([name for name, _ in self.calls if name in ("receipt", "context")],
+                         ["receipt", "context", "receipt", "context"])
 
     def test_unchanged_poll_reuses_metadata_until_cache_expiry(self):
         with patch.object(self.studio.brain, "settings", wraps=self.studio.brain.settings) as settings:

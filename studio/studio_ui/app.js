@@ -73,7 +73,7 @@
     return { available: true, owner: text(value.owner, 120), checkedAt: date(value.checked_at), repos, status: repos.length ? 'ready' : 'empty' };
   }
 
-  const state = { data: null, filter: 'all', search: '', librarySearch: '', libraryScope: '*', selected: new Set(), serverSelected: new Set(), groupReplies: new Map(), groupCooldown: false, groupCooldownBusy: false, kinds: {}, library: [], ragCatalog: readRagCatalog(), ragVisible: [], repositories: parseRepositories(null), repositoriesLoading: false, context: [], contextScope: '', contextSearch: '', contextRequestId: 0, contextSearchTimer: null, contextLoadedAt: 0, contextHasMore: false, contextLoadingMore: false, mediaUploads: new Map(), mediaSends: new Map(), mediaDrag: false, windowInteraction: false, imageCheckBusy: false, pollTimer: null, toastTimer: null, librarySearchTimer: null, selectionDirty: false, personaDirty: false, adaptiveDirty: false, windowListSignature: '', usageData: null, usageDate: '', usageApiVersion: null, usageScope: '', usageDrafts: new Map(), usageFeedback: new Map() };
+  const state = { data: null, filter: 'all', search: '', librarySearch: '', libraryScope: '*', selected: new Set(), serverSelected: new Set(), groupReplies: new Map(), groupCooldown: false, groupCooldownBusy: false, autoOpenPackets: false, packetBusy: false, kinds: {}, library: [], ragCatalog: readRagCatalog(), ragVisible: [], repositories: parseRepositories(null), repositoriesLoading: false, context: [], contextScope: '', contextSearch: '', contextRequestId: 0, contextSearchTimer: null, contextLoadedAt: 0, contextHasMore: false, contextLoadingMore: false, mediaUploads: new Map(), mediaSends: new Map(), mediaDrag: false, windowInteraction: false, imageCheckBusy: false, pollTimer: null, toastTimer: null, librarySearchTimer: null, selectionDirty: false, personaDirty: false, adaptiveDirty: false, windowListSignature: '', usageData: null, usageDate: '', usageApiVersion: null, usageScope: '', usageDrafts: new Map(), usageFeedback: new Map() };
 
   function installIcons(root = document) {
     $$('[data-icon]', root).forEach(node => {
@@ -940,6 +940,10 @@
       state.groupCooldown = next.groupCooldown;
       renderGroupCooldown();
     }
+    if (!state.packetBusy && typeof next.autoOpenPackets === 'boolean' && (!previous || state.autoOpenPackets !== next.autoOpenPackets)) {
+      state.autoOpenPackets = next.autoOpenPackets;
+      renderPacketControl();
+    }
     syncUsageVersion(next, previous, scopesChanged);
     if (!state.selectionDirty) state.groupReplies = new Map((next.windows || []).filter(w => w.groupConsent).map(w => [w.id, w.selected && !w.readOnly]));
     if (changedLibrary && $('#view-library').classList.contains('is-visible')) loadLibrary();
@@ -1096,6 +1100,44 @@
     } finally {
       state.groupCooldownBusy = false;
       renderGroupCooldown();
+    }
+  }
+
+  function renderPacketControl() {
+    const input = $('#autoOpenPacketsToggle');
+    const control = $('#packetControl');
+    const copy = $('#packetControlCopy');
+    const status = $('#packetControlStatus');
+    if (!input || !control || !copy || !status) return;
+    const enabled = state.autoOpenPackets === true;
+    input.checked = enabled;
+    input.disabled = state.packetBusy;
+    control.dataset.enabled = String(enabled);
+    copy.textContent = enabled
+      ? '只处理已勾选且可操作窗口的新红包，领取后自动关掉红包详情；不记录金额。'
+      : '不会点开新红包，也不侦测新红包，关闭后无记录行为。';
+    status.textContent = state.packetBusy ? '保存中…' : enabled ? '自动点开' : '未开启';
+  }
+
+  async function saveAutoOpenPackets(input) {
+    if (!input || state.packetBusy) return;
+    const previous = state.autoOpenPackets === true;
+    const enabled = input.checked === true;
+    state.autoOpenPackets = enabled;
+    state.packetBusy = true;
+    renderPacketControl();
+    try {
+      const result = await post('auto-open-packets', { enabled });
+      if (!result || result.ok !== true || typeof result.autoOpenPackets !== 'boolean') throw new Error('返回状态无效');
+      state.autoOpenPackets = result.autoOpenPackets;
+      showToast(result.autoOpenPackets ? '自动拆红包已开启' : '自动拆红包已关闭');
+      await loadState();
+    } catch (error) {
+      state.autoOpenPackets = previous;
+      showToast(`自动拆红包保存失败：${error.message}`, true);
+    } finally {
+      state.packetBusy = false;
+      renderPacketControl();
     }
   }
 
@@ -1289,6 +1331,33 @@
     const status = ref ? mediaStatus(window.id, ref.id) : null;
     const reference = ref && !media.autoFolder && canUploadReference(window) ? `<div class="media-reference ${status?.pending ? 'is-pending' : ''}" data-reference-zone data-reference-scope="${esc(window.id)}" data-reference-event="${esc(ref.id)}" tabindex="0"><div class="media-reference-copy"><strong>新${esc(referenceKinds[ref.kind] || '媒体')}原图</strong><span>拖入或选择原图 · 仅作参考</span></div><label class="media-reference-button">选择原图<input data-reference-input type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,image/png,image/jpeg,image/webp,image/gif,image/bmp" ${status?.pending ? 'disabled' : ''}></label><span class="media-reference-status ${status?.error ? 'is-error' : status?.pending ? 'is-pending' : ''}">${esc(status?.text || '不会发送消息')}</span></div>` : '';
     return { summary, detail, reference, send: localImageMarkup(window) };
+  }
+
+  function packetCount(packet, key) {
+    const value = Number(packet?.[key]);
+    return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
+  }
+
+  function redPacketKey(window) {
+    const packet = window && window.redPackets;
+    if (!packet || typeof packet !== 'object') return '';
+    const counts = ['seen', 'opened', 'claimed', 'missed', 'pending'].map(key => packetCount(packet, key));
+    const status = String(packet.lastStatus || '').trim().slice(0, 80);
+    const at = Number(packet.at);
+    return [...counts, status, Number.isFinite(at) ? Math.max(0, Math.trunc(at)) : 0].join('|');
+  }
+
+  function packetSummary(window) {
+    const packet = window && window.redPackets;
+    if (!packet || typeof packet !== 'object') return '';
+    const seen = packetCount(packet, 'seen');
+    const opened = packetCount(packet, 'opened');
+    const claimed = packetCount(packet, 'claimed');
+    const missed = packetCount(packet, 'missed');
+    const pending = packetCount(packet, 'pending');
+    const status = String(packet.lastStatus || '').trim().slice(0, 80);
+    if (!seen && !opened && !claimed && !missed && !pending && !status) return '';
+    return `<div class="packet-summary" title="${esc(status || '红包状态')}"><span class="packet-summary-label">红包</span><span>发现 <b>${seen}</b></span><span>点开 <b>${opened}</b></span>${claimed ? `<span>领取 <b>${claimed}</b></span>` : ''}${missed ? `<span>未确认 <b>${missed}</b></span>` : ''}${pending ? `<span>待处理 <b>${pending}</b></span>` : ''}${status ? `<em>${esc(status)}</em>` : ''}</div>`;
   }
 
   function bindMediaReferences() {
@@ -1535,7 +1604,7 @@
   function windowListKey(windows) {
     const captureCounters = new Set(['frames', 'ocr', 'ocrReused', 'nativeFields', 'groupCooldown', 'groupCollected']);
     const stableWindows = windows.map(window => {
-      const copy = { ...window, quota: window.quota?.blocked };
+      const copy = { ...window, quota: window.quota?.blocked, redPackets: redPacketKey(window) };
       captureCounters.forEach(key => { delete copy[key]; });
       return copy;
     });
@@ -1646,7 +1715,7 @@
     const evidence = `<details class="evidence-details"><summary>处理详情${media.summary ? `<span>${mediaInfo(window).received} 个媒体事件</span>` : ''}</summary>${receiptMarkup}${currentTurnInfo(window)}<div class="evidence-layer"><span class="evidence-layer-title">消息链路</span><div class="evidence-grid"><div><span>原生字段</span><b>${metric(window.nativeFields)}</b></div><div><span>待发回复</span><b>${metric(window.queuedReplies)}</b></div><div><span>WGC 帧</span><b>${metric(window.frames)}</b></div><div><span>OCR</span><b>${metric(window.ocr)}</b></div><div><span>复用正文</span><b>${metric(window.ocrReused)}</b></div><div><span>检索次数</span><b>${metric(window.retrievals)}</b></div><div><span>带知识</span><b>${metric(window.withKnowledge)}</b></div><div><span>Grok 决策</span><b>${metric(window.modelDecisions)}</b></div><div><span>导演 Skill 使用</span><b>${metric(window.directorUses)}</b></div><div><span>编剧 Skill 使用</span><b>${metric(window.writerUses)}</b></div><div><span>模型选择不接话</span><b>${metric(window.ambient)}</b></div><div><span>滚动找回</span><b>${metric(window.scrollRecovered)}</b></div><div><span>原生文字找回</span><b>${metric(window.nativeRecovered)}</b></div><div><span>原消息再定位</span><b>${metric(window.nativeReanchored)}</b></div><div><span>模型出稿</span><b>${metric(window.drafts)}</b></div><div><span>未执行发送</span><b>${metric(window.held)}</b></div><div><span>回显确认</span><b>${metric(window.confirmed)}</b></div><div><span>未确认</span><b>${metric(window.unknown)}</b></div><div><span>预览帧</span><b>${metric(window.previewFrames)}</b></div><div><span>发送动作</span><b>${metric(window.buttonActions)}</b></div><div><span>回显帧</span><b>${metric(window.echoFrames)}</b></div><div><span>后台已回</span><b>${metric(window.backgroundConfirmed)}</b></div><div><span>发前复核</span><b>${metric(window.rechecks)}</b></div>${window.kind === 'group' ? `<div><span>点名</span><b>${metric(window.mentions)}</b></div><div><span>处理中请求</span><b>${metric(window.groupRequests)}</b></div><div><span>插话后保留</span><b>${metric(window.retainedRequests)}</b></div><div><span>分条点名</span><b>${metric(window.joinedMentions)}</b></div><div><span>重新对齐</span><b>${metric(window.alignmentResets)}</b></div>` : ''}</div></div>${media.detail}${media.send}</details>`;
     return `<article class="window-card ${selected ? 'is-selected' : ''} ${unavailable ? 'is-unavailable' : ''}">
       <div class="card-top"><label class="checkbox-wrap" title="${selected ? '取消授权' : '选择窗口'}"><input type="checkbox" data-id="${esc(window.id)}" ${selected ? 'checked' : ''} ${unavailable && !selected ? 'disabled' : ''}><span class="checkmark"></span></label><div class="window-glyph is-${kindClass(kind)}">${esc(initials(window.title))}</div><div class="window-copy"><div class="window-title" title="${esc(window.title)}">${esc(window.title || '未命名窗口')}</div><div class="window-sub"><span class="kind-pill ${kindClass(kind)}">${kindLabel(kind)}</span><span class="available ${ready ? '' : 'off'}"><i class="available-dot"></i>${availabilityLabel}</span>${indexLabel}</div></div>${usageAction}</div>
-      ${media.summary}${media.reference}<div class="card-bottom"><div class="window-status-line"><span class="window-status ${statusClass(currentStatus)}" title="${esc(currentStatus)}">${esc(currentStatus)}</span>${groupCadence}</div><span class="window-stat">${pendingLabel}<span>入站 <b>${metric(window.inbound)}</b></span><span>已回 <b>${metric(window.confirmed)}</b></span></span></div>${draftAction}${turnSummary(window)}${consent}${workActions}${evidence}${kindOption}</article>`;
+      ${media.summary}${media.reference}${packetSummary(window)}<div class="card-bottom"><div class="window-status-line"><span class="window-status ${statusClass(currentStatus)}" title="${esc(currentStatus)}">${esc(currentStatus)}</span>${groupCadence}</div><span class="window-stat">${pendingLabel}<span>入站 <b>${metric(window.inbound)}</b></span><span>已回 <b>${metric(window.confirmed)}</b></span></span></div>${draftAction}${turnSummary(window)}${consent}${workActions}${evidence}${kindOption}</article>`;
   }
 
   function renderActivity() {
@@ -1981,6 +2050,7 @@
       if (button) focusUsageWindow(button.dataset.usageScope);
     });
     $('#groupCooldownToggle')?.addEventListener('change', event => saveGroupCooldown(event.currentTarget));
+    $('#autoOpenPacketsToggle')?.addEventListener('change', event => saveAutoOpenPackets(event.currentTarget));
     $('#applyBtn').addEventListener('click', applySelection); $('#pauseBtn').addEventListener('click', togglePause); $('#personaSave').addEventListener('click', savePersona);
     $('#imageServiceLine').addEventListener('click', checkImageService);
     $('#portraitInput')?.addEventListener('change', event => { const file = event.target.files?.[0]; event.target.value = ''; uploadPortrait(file); });

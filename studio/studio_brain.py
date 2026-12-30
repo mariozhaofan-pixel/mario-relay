@@ -248,6 +248,7 @@ class Brain:
         self._init_db()
         self.route_mode=self._setting("model_route","main")
         self.group_cooldown=self._setting("group_cooldown","0")=="1"
+        self.auto_open_packets=self._setting("auto_open_packets","0")=="1"
         self.context=ContextStore(self.db_path)
 
     def _connect(self):
@@ -408,6 +409,17 @@ class Brain:
                     from studio_quoted_photo import matches
                     if matches(photo,thumbnail):
                         return ident
+
+    def set_auto_open_packets(self,enabled):
+        if type(enabled) is not bool:
+            raise ValueError("invalid red packet mode")
+        with self._lock:
+            if self.auto_open_packets==enabled:
+                return
+            with self._database() as con:
+                con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('auto_open_packets',?)",
+                            ("1" if enabled else "0",))
+            self.auto_open_packets=enabled
 
     def set_group_cooldown(self,enabled):
         if type(enabled) is not bool:

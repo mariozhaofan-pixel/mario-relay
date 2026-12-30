@@ -18,6 +18,7 @@ import studio_capture as capture
 import studio_draft_journal as journal
 import studio_send as send
 import studio_media as media
+import studio_packets as packets
 from studio_visual_inbox import VisualInbox
 from studio_read_file import FileInbox, read_documents, quoted_manuscript, evidence as file_evidence
 from studio_window_writer import WindowWriter, window_ready
@@ -339,6 +340,7 @@ class Channel:
     model_seq: int | None = None
     last_image: dict = field(default_factory=dict)
     last_image_failure: dict = field(default_factory=dict)
+    red_packets: packets.Watch = field(default_factory=packets.Watch, repr=False)
 
     def __post_init__(self):
         self.inbox=VisualInbox(self.kind)
@@ -414,6 +416,7 @@ class Runtime:
         self.closed=threading.Event()
         self.send_event=threading.Event()
         self.group_cooldown=getattr(brain,"group_cooldown",False) is True
+        self.auto_open_packets=getattr(brain,"auto_open_packets",False) is True
         self.sender=None
         self.original_watcher=None
 
@@ -483,6 +486,7 @@ class Runtime:
                 c=self.channels[sid]=Channel(target,kind,read_only=sid in read_only)
                 if self.receipts and not c.read_only:
                     c.last_image_failure=self.receipts.last_image_failure(sid)
+                    c.red_packets.counts=packets.stats(self.receipts.path,sid)
                 if not c.read_only and self.live and capture.has_binding(target):
                     from studio_weixin_folders import bind_folder
                     c.weixin_folder=bind_folder(WEIXIN_FILES,
@@ -573,6 +577,7 @@ class Runtime:
             if c.turn and not c.turn.get("imageAction") and c.turn.get("phase") in ("模型推理中","思考中","等待发送","创作中"):
                 c.turn["phase"]="采集变化，原任务已撤销"
             c.clear_media()
+            c.red_packets.ready=False
             c.rows=None
             c.native_ids.clear()
             c.last_digest=None
@@ -649,11 +654,67 @@ class Runtime:
             c.scanning=True
             self.ocr_pool.submit(self.scan,c,p)
 
+    def set_auto_open_packets(self,enabled):
+        with self.lock:
+            if self.auto_open_packets==enabled:
+                return
+            self.auto_open_packets=enabled
+            targets=[c for c in self.channels.values() if not c.read_only]
+            for c in targets:
+                c.red_packets.ready=False
+        if enabled:
+            for c in targets:
+                if not c.stop.is_set() and capture.has_binding(c.target):
+                    c.red_packets.prime(c.target)
+
+    def process_packets(self,c,p):
+        if not self.auto_open_packets or c.read_only or not capture.has_binding(c.target):
+            return False
+        target=c.target
+        generation=p.meta["generation"]
+        def active():
+            return (self.auto_open_packets and self.receipts is not None and not c.stop.is_set()
+                    and not c.read_only and c.target==target and c.generation==generation
+                    and c.baseline and c.header_missing_at is None and not self.closed.is_set())
+        handled=False
+        try:
+            for card in c.red_packets.candidates(target,p,active()):
+                with self.native_io:
+                    if not active():
+                        break
+                    source=getattr(p,"source",None)
+                    fresh=source.read(target) if source and time.monotonic()-p.received_at>.2 else None
+                    try:
+                        if fresh:
+                            card=next((item for item in packets.cards(target) or ()
+                                       if item["id"]==card["id"] and packets.incoming(
+                                           target,packets.frame_view(target,fresh),item)),None)
+                            if card is None:
+                                continue
+                        if c.red_packets.run(target,fresh or p,card,self.receipts.path,active):
+                            handled=True
+                            with self.lock:
+                                self.events.appendleft(dict(title=target.title,status="红包 · "+c.red_packets.counts["lastStatus"],at=time.time()))
+                    finally:
+                        if fresh:
+                            fresh.clear()
+        except Exception:
+            c.stats["packet_errors"]+=1
+            c.red_packets.counts=dict(c.red_packets.counts,lastStatus="红包操作未确认",pending=0,at=time.time())
+        if handled and active() and getattr(p,"source",None):
+            # Replace any frames of the temporary envelope cover with the chat.
+            post=p.source.read(target)
+            if post:
+                post.clear()
+        return handled
+
     def scan(self,c,p):
         while p is not None:
             gen=p.meta["generation"]
             try:
                 if not c.stop.is_set():
+                    if self.process_packets(c,p):
+                        continue
                     p.inbox=c.inbox
                     if c.reread_source:
                         c.reread_source=False

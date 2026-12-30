@@ -408,6 +408,7 @@ class Studio:
                     pending,queued=c.pending_counts() if c else (0,0)
                     windows.append(dict(id=sid,title=t.title,kind=kind,available=available,media=self.media_state(c),
                         captureReady=connected,
+                        redPackets=dict(c.red_packets.counts) if c and not c.read_only else {},
                         lastReceipt=(receipt_cache.get(sid)
                                      if self.own and selected else None),
                         selected=selected,readOnly=(sid in self.read_only or (not selected and kind=="group")),
@@ -475,6 +476,7 @@ class Studio:
                         idleSwitch=self.switch,directedInput=True,model=self.model,imageModel=self.images.model,
                         imageService=self.images.state(),routing=self.routing(),
                         groupCooldown=self.runtime.group_cooldown,
+                        autoOpenPackets=self.runtime.auto_open_packets,
                         harness=dict(enabled=self.own,tools=list(TOOL_NAMES) if self.own else [],model=self.model),
                         windows=windows,events=events,skills=self.skills,indexed=sum(self.rag_counts.values()),
                         **settings)
@@ -590,6 +592,13 @@ class Studio:
                     self.legacy.pause(b["paused"])
                 else:
                     raise Problem("没有运行中的监听服务")
+            elif action=="auto-open-packets":
+                enabled=b.get("enabled")
+                if type(enabled) is not bool:
+                    raise Problem("请选择是否自动拆红包")
+                self.brain.set_auto_open_packets(enabled)
+                self.runtime.set_auto_open_packets(enabled)
+                return dict(ok=True,autoOpenPackets=self.runtime.auto_open_packets)
             elif action=="group-cooldown":
                 enabled=b.get("enabled")
                 if type(enabled) is not bool:
@@ -869,6 +878,9 @@ def serve(app):
                                            image_queue=app.media_state(c)["waitingImages"],
                                            image_status=c.last_image.get("imagePhase",""),
                                            image_failure=dict(c.last_image_failure),
+                                           red_packets=dict(c.red_packets.counts),
+                                           packet_ready=c.red_packets.ready,packet_busy=c.red_packets.active,
+                                           packet_errors=c.stats.get("packet_errors",0),
                                            turn=dict(c.turn),
                                            weixin_folder=bool(c.weixin_folder),
                                            read_file=bool(c.weixin_folder and not c.read_only and c.files),
@@ -883,6 +895,7 @@ def serve(app):
                               ui_at=at,updated_at=time.time(),engine=engine,windows=count,selected=selected,
                               healthy=healthy,model=app.model,routing=app.routing(),imageService=app.images.state(),
                               groupCooldown=app.runtime.group_cooldown,
+                              autoOpenPackets=app.runtime.auto_open_packets,
                               grokService=app.brain.link.state() if app.brain.link else None,
                               paused=app.paused,channels=channels)
                 try:

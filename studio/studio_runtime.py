@@ -21,7 +21,7 @@ import studio_media as media
 from studio_visual_inbox import VisualInbox
 from studio_read_file import FileInbox, read_documents, quoted_manuscript, evidence as file_evidence
 from studio_window_writer import WindowWriter, window_ready
-from studio_openlux import ImageFailure
+from studio_openlux import ImageFailure, failure_message
 from studio_harness import GroupCommand
 from studio_spool import Spool
 from studio_reference_index import ReferenceIndex
@@ -42,6 +42,9 @@ class Receipts:
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS studio_receipts(
                 ticket TEXT PRIMARY KEY, scope TEXT NOT NULL, phase TEXT NOT NULL, at REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS studio_image_failures(
+                scope TEXT PRIMARY KEY, notice TEXT NOT NULL, at REAL NOT NULL, stage TEXT NOT NULL,
+                code TEXT NOT NULL, http INTEGER NOT NULL, action TEXT NOT NULL, attempts INTEGER NOT NULL)""")
             journal.ensure(db)
             db.execute("UPDATE studio_receipts SET phase='UNKNOWN' WHERE phase='ARMED'")
             db.execute("UPDATE studio_receipts SET phase='CANCELLED' WHERE phase='QUEUED'")
@@ -79,11 +82,28 @@ class Receipts:
                 # Reconcile the index from the authoritative receipt at startup.
                 return False
 
-    def reserve(self,scope,ticket=None):
+    def reserve(self,scope,ticket=None,*,image_failure=None):
         ticket=ticket or uuid.uuid4().hex
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO studio_receipts VALUES (?,?,?,?)",(ticket,scope,"QUEUED",time.time()))
+            if image_failure:
+                db.execute("""INSERT OR REPLACE INTO studio_image_failures
+                    VALUES (:scope,:notice,:at,:stage,:code,:http,:action,:attempts)""",
+                    dict(image_failure,scope=scope,notice=ticket))
         return ticket
+
+    def last_image_failure(self,scope):
+        """Restore only evidence. A restart never requeues a notice."""
+        with closing(sqlite3.connect(self.path)) as db:
+            row=db.execute("""SELECT f.at,f.stage,f.code,f.http,f.action,f.attempts,r.phase
+                FROM studio_image_failures f JOIN studio_receipts r ON r.ticket=f.notice AND r.scope=f.scope
+                WHERE f.scope=?""",(scope,)).fetchone()
+        if not row:
+            return {}
+        at,stage,code,http,action,attempts,phase=row
+        feedback={"CONFIRMED":"confirmed","CONFIRMED_LATE":"confirmed","UNKNOWN":"unknown",
+                  "ARMED":"pending","QUEUED":"pending"}.get(phase,"held")
+        return dict(at=at,stage=stage,code=code,http=http,action=action,attempts=attempts,clicks=0,feedback=feedback)
 
     def resume_untouched(self,ticket,scope,*,staged_picture=False,delivery=""):
         prefix={"image":"generated-image-","markdown":"markdown-"}.get(delivery,"")
@@ -111,6 +131,8 @@ class Receipts:
             attachment=changed and new!="ARMED" and ticket.startswith(("local-image-","generated-image-","markdown-"))
             if attachment:
                 scope=db.execute("SELECT scope FROM studio_receipts WHERE ticket=?",(ticket,)).fetchone()[0]
+                if new in ("CONFIRMED","UNKNOWN") and not ticket.startswith("markdown-"):
+                    db.execute("DELETE FROM studio_image_failures WHERE scope=?",(scope,))
         if attachment:
             self.cache_phase(scope,ticket,new)
         return changed
@@ -173,6 +195,15 @@ class ImageRequest:
     started: float
     reference: str = ""
 
+    @property
+    def status(self):
+        error=self.turn.get("imageError")
+        if error:
+            message=failure_message(error,self.turn.get("imageAction"))
+            if message:
+                return message
+        return self.turn.get("imagePhase","正在处理")
+
 
 @dataclass(eq=False)
 class GroupJob:
@@ -211,6 +242,7 @@ class GroupJob:
     chat_at: float | None = None
     deferred: object = field(default=None,repr=False)
     group_batch: tuple = field(default=(),repr=False)
+    feedback: dict | None = field(default=None,repr=False)
 
     def timing(self,**measurements):
         self.turn["latency"]={**self.turn.get("latency",{}),**measurements}
@@ -221,7 +253,7 @@ class GroupJob:
 
     @property
     def proactive(self):
-        return self.order is not None and self.order.mode!="reply"
+        return self.feedback is not None or (self.order is not None and self.order.mode!="reply")
 
     @property
     def picture(self):
@@ -234,7 +266,7 @@ class GroupJob:
 
     @property
     def conversation(self):
-        return not (self.order or self.mentioned or self.ticket or self.reminder or self.files
+        return not (self.feedback is not None or self.order or self.mentioned or self.ticket or self.reminder or self.files
                     or self.picture or self.turn.get("isWork") or self.turn.get("writingTask")
                     or self.turn.get("delivery")=="markdown")
 
@@ -306,6 +338,7 @@ class Channel:
     header_missing_at: float | None = None
     model_seq: int | None = None
     last_image: dict = field(default_factory=dict)
+    last_image_failure: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.inbox=VisualInbox(self.kind)
@@ -323,7 +356,6 @@ class Channel:
         self.seen_text_ids.clear()
         self.echo_candidates.clear()
         self.expected_file=None
-        self.image_runs.clear()
         self.group_references.clear()
         self.waiting_references.clear()
         self.pending_addresses.clear()
@@ -338,9 +370,10 @@ class Channel:
     def previous_image(self,speaker,now):
         if speaker:
             for run in reversed(self.image_runs):
-                if (run.speaker==speaker and now-run.started<=900 and
-                        (not run.turn.get("imageError") or run.turn.get("imageClicks"))):
-                    return run
+                if run.speaker==speaker and now-run.started<=900:
+                    if run.turn.get("imageError") not in ("CANCELLED","WINDOW_LIMIT"):
+                        return run
+                    break
 
     def owns_reference(self,ref):
         return (self.reference is ref or (ref.speaker and self.group_references.get(ref.speaker) is ref)
@@ -402,6 +435,8 @@ class Runtime:
                 c.turn["phase"]=message
 
     def discard(self,c):
+        if c.continuation and c.staged_job and c.staged_job.feedback is not None:
+            c.staged_job.feedback["feedback"]="held"
         if c.resume_own:
             c.check_draft_at=0
             c.resume_own=False
@@ -429,6 +464,7 @@ class Runtime:
                         c.latest=None
                     self.discard(c)
                     c.clear_media()
+                    c.image_runs.clear()
                     c.media_folder=None
                     c.weixin_folder=None
                     c.rows=None
@@ -445,6 +481,8 @@ class Runtime:
                 if sid in self.channels:
                     continue
                 c=self.channels[sid]=Channel(target,kind,read_only=sid in read_only)
+                if self.receipts and not c.read_only:
+                    c.last_image_failure=self.receipts.last_image_failure(sid)
                 if not c.read_only and self.live and capture.has_binding(target):
                     from studio_weixin_folders import bind_folder
                     c.weixin_folder=bind_folder(WEIXIN_FILES,
@@ -528,7 +566,7 @@ class Runtime:
             c.seq+=1
             self.discard(c)
             for job in list(c.group_jobs):
-                if not job.picture:
+                if not job.picture and job.feedback is None:
                     if job.ticket and self.receipts:
                         self.receipts.advance(job.ticket,"QUEUED","CANCELLED")
                     del c.group_jobs[job]
@@ -1141,6 +1179,8 @@ class Runtime:
                 del c.group_jobs[job]
                 if job.ticket and self.receipts:
                     self.receipts.advance(job.ticket,"QUEUED","CANCELLED")
+                if job.feedback is not None:
+                    job.feedback["feedback"]="held"
                 job.turn["phase"]="回复已过期"
                 job.finish_timing(time.perf_counter())
                 if c.turn is job.turn:
@@ -1171,7 +1211,7 @@ class Runtime:
                 if index is None or c.native_ids.get(c.rows[index][2])!=job.request_native_id:
                     continue
             if job.picture or job.proactive:
-                if not c.rows or len(c.rows)<2:
+                if not c.rows or (len(c.rows)<2 and not (job.feedback is not None and c.kind=="dm")):
                     continue
             elif job.route_seq is not None:
                 if c.seq!=job.route_seq:
@@ -1316,7 +1356,8 @@ class Runtime:
             c.seq+=1
             appended=send.delta(prev,rows) if prev and (c.waiting_editor or c.resume_own) else None
             if (c.ready and c.continuation and c.staged_job
-                    and (self.retained_group_text(c,c.staged_job,rows,c.ready[2])
+                    and (c.staged_job.feedback is not None
+                         or self.retained_group_text(c,c.staged_job,rows,c.ready[2])
                          or (appended and not c.staged_job.proactive and all(r[0]=="left" for r in appended)
                              and send.queued_visible(rows,c.staged_job.request)))):
                 c.ready=(c.seq,rows,*c.ready[2:])
@@ -1996,10 +2037,10 @@ class Runtime:
             with self.lock:
                 image_owner=None if job.order else speaker
                 preceding=c.previous_image(image_owner,self.clock())
-                overlap=preceding if preceding and not preceding.turn.get("imageClicks") else None
+                overlap=preceding if preceding and (not preceding.turn.get("imageClicks")
+                         or preceding.turn.get("imageError")=="ECHO_UNCONFIRMED") else None
                 if overlap:
-                    inputs["image_task"]=dict(request=preceding.text,
-                        status=preceding.turn.get("imagePhase","正在处理"))
+                    inputs["image_task"]=dict(request=preceding.text,status=preceding.status)
                 project=c.projects.get(speaker,{}) if speaker else {}
                 inputs["received_at"]=job.received_at
                 if job.context_before is not None:
@@ -2028,6 +2069,9 @@ class Runtime:
             def context(details):
                 with self.lock:
                     if valid():
+                        if details.get("delivery")=="image":
+                            turn["delivery"]="image"
+                            accept_work()
                         if details.get("writingTask"):
                             accept_work()
                             report("正在写稿")
@@ -2177,6 +2221,7 @@ class Runtime:
                     with usage_turn(self.usage,c.target,job,active=valid):
                         relation=self.brain.image_relation(c.kind,overlap.text,latest,valid,
                             new_reference=bool(reference_id and reference_id!=overlap.reference),
+                            previous_status=overlap.status,
                             cache_key=c.cache_key,on_usage=usage,on_context=context)
                     with self.lock:
                         if not valid():
@@ -2187,7 +2232,7 @@ class Runtime:
                             if relation=="same":
                                 c.stats["image_followups"]+=1
                                 turn["providerStatus"]="image_followup"
-                                report("已关联原作图任务")
+                                report("沿用上次作图结果，未重复提交" if overlap.turn.get("imageError") else "已关联原作图任务")
                             else:
                                 report("模型未确认新增作图需求")
                             return
@@ -2219,6 +2264,9 @@ class Runtime:
                 turn.setdefault("providerStatus","local_error")
                 report("模型暂不可用")
                 self.transfer_status(job,"群聊任务未完成")
+                with self.lock:
+                    if valid():
+                        self.failed_image_plan(c,job)
             return
         with self.lock:
             if not valid():
@@ -2241,6 +2289,7 @@ class Runtime:
                        turn.get("providerStatus"),"本次未生成回复")
                 report(label)
                 self.transfer_status(job,"群聊 · "+label)
+                self.failed_image_plan(c,job)
                 return
             memory=memories[0] if memories else None
             if manuscript(answer,turn):
@@ -2268,6 +2317,46 @@ class Runtime:
         c.group_jobs.pop(job,None)
         c.group_jobs[job]=job
         self.promote_group_job(c)
+
+    def failed_image_plan(self,c,job):
+        turn=job.turn
+        route=turn.get("assetRoute","").removeprefix("director_")
+        if route not in ("draw","edit") or not job.picture or turn.get("imageAction") or turn.get("imageError"):
+            return
+        code="PROVIDER_REFUSAL" if turn.get("providerStatus")=="provider_refusal" else "GENERATION_FAILED"
+        error=ImageFailure(code)
+        turn.update(imageError=code,imagePhase=error.label)
+        c.last_image=turn
+        c.stats["image_failed"]+=1
+        self.image_failure(c,error,turn,job.held_reply or uuid.uuid4().hex,stage="grok")
+
+    def image_failure(self,c,error,turn,ticket,*,at=None,stage="openlux"):
+        """Complete a failed render with one local text ticket, never a second render."""
+        action=turn.get("imageAction") or turn.get("assetRoute","").removeprefix("director_")
+        message=failure_message(error.code,action)
+        info=dict(at=at or time.time(),stage=stage,code=error.code,http=error.http,action=action,
+                  attempts=turn.get("imageAttempts",0),clicks=turn.get("imageClicks",0),feedback="none")
+        if error.code=="CANCELLED":
+            return False
+        if c.stop.is_set() or c.read_only:
+            return False
+        if not message or not self.receipts:
+            c.last_image_failure=info
+            return False
+        try:
+            reference=self.receipts.reserve(c.target.id,"notice-"+ticket,image_failure=info)
+        except sqlite3.IntegrityError:
+            return False
+        except sqlite3.Error:
+            info["feedback"]="held"
+            c.last_image_failure=info
+            return False
+        info["feedback"]="pending"
+        c.last_image_failure=info
+        notice=GroupJob(c.rows[-1] if c.rows else (),dict(source="图片任务反馈",role="",delivery="text"),
+                        ticket=reference,feedback=info,mentioned=True)
+        self.complete_job(c,notice,message,None,self.clock()+155)
+        return True
 
     def render_image(self,c,job,prompt,reference):
         """An accepted picture owns its input and render slot until completion."""
@@ -2347,6 +2436,7 @@ class Runtime:
                     self.transfer_status(job,"群聊 · "+error.label)
                     if c.turn is turn:
                         self.status(c,error.label)
+                    self.image_failure(c,error,turn,ticket)
             return
         if not active() or not self.receipts:
             return
@@ -2608,7 +2698,8 @@ class Runtime:
             c.waiting_editor=False
             c.staged_job=None
             try:
-                if job and job.ticket and (picture or job.waiting_source_seq is not None or job.waiting_input is not None):
+                if job and job.ticket and (picture or (job.feedback is not None and not continuation)
+                        or job.waiting_source_seq is not None or job.waiting_input is not None):
                     ticket,prefix,tick=job.ticket,0,None
                     job.waiting_input=None
                     job.waiting_source_seq=None
@@ -2653,7 +2744,7 @@ class Runtime:
         armed=False
         confirmed_id=None
         def valid():
-            pinned=job and c.baseline and (picture or send.queued_visible(c.rows,job.request))
+            pinned=job and c.baseline and (picture or job.feedback is not None or send.queued_visible(c.rows,job.request))
             if job and job.reminder and not armed:
                 if (not any(w is job.reminder for w in c.waiting_references.values()) or
                         (job.reminder.reference and job.reminder.reference.original)):
@@ -2769,6 +2860,8 @@ class Runtime:
                                 desktop.local_work=True
                         else:
                             self.receipts.advance(ticket,"QUEUED","HELD")
+                            if job and job.feedback is not None:
+                                job.feedback["feedback"]="held"
                             c.check_draft_at=0
                             self.status(c,"未发原稿已变化，未重写")
                             return
@@ -2915,8 +3008,18 @@ class Runtime:
                             self.status(c,label if label in ("保留现有草稿","保留另一窗口的草稿","对话已变化","检测到人工操作","等待窗口恢复空闲") else "等待输入框空闲")
                         return
                 if not self.receipts.advance(ticket,"ARMED" if armed else "QUEUED",phase):
+                    if timed_job and timed_job.feedback is not None:
+                        timed_job.feedback["feedback"]="unknown" if armed else "held"
                     return
+                if timed_job and timed_job.feedback is not None:
+                    timed_job.feedback["feedback"]=phase.lower() if phase in ("CONFIRMED","UNKNOWN") else "held"
                 if picture:
+                    if phase=="CONFIRMED":
+                        c.last_image_failure={}
+                    elif phase=="UNKNOWN":
+                        c.last_image_failure=dict(at=time.time(),stage="send",code="ECHO_UNCONFIRMED",http=0,
+                            action=turn.get("imageAction",""),attempts=turn.get("imageAttempts",0),
+                            clicks=turn.get("imageClicks",0),feedback="none")
                     c.stats["image_confirmed"]+=int(phase=="CONFIRMED")
                     c.stats["image_unknown"]+=int(phase=="UNKNOWN")
                 if markdown:
@@ -2928,7 +3031,7 @@ class Runtime:
                 c.stats[phase.lower()]+=1
                 if c.kind=="group" and armed and phase in ("CONFIRMED","UNKNOWN"):
                     c.group_reply_after=self.clock()+GROUP_REPLY_INTERVAL if self.group_cooldown else 0
-                    if job and not (picture or markdown or job.order or turn.get("isWork")):
+                    if job and not (picture or markdown or job.order or job.proactive or turn.get("isWork")):
                         c.group_answered_through=max(c.group_answered_through,job.recognized_at)
                 echo_id=getattr(desktop,"native_echo_id",None)
                 if phase=="CONFIRMED" and echo_id and not picture and not markdown:

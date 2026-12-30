@@ -448,6 +448,72 @@
     return raw ? (imageErrorLabels[raw] || 'IMG_UNKNOWN') : '';
   }
 
+  const imageFailureStages = { grok: 'Grok 看图', openlux: 'OpenLux 图片模型', send: '图片发送' };
+  const imageFailureCodes = new Set(['POLICY', 'INVALID_REQUEST', 'INVALID_REFERENCE', 'MODEL_TIMEOUT', 'MODEL_UNAVAILABLE', 'PROVIDER_REFUSAL', 'GENERATION_FAILED', 'INVALID_OUTPUT', 'UPLOAD_FAILED', 'SEND_FAILED', 'ECHO_UNCONFIRMED', 'TIMEOUT', 'CANCELLED', 'AUTH', 'PERMISSION', 'BALANCE', 'RATE_LIMIT', 'NETWORK', 'SERVICE', 'NOT_CONFIGURED', 'UNKNOWN']);
+  const imageFailureFeedback = { pending: '排队中', confirmed: '微信已回显', unknown: '回显未确认', held: '未发出', none: '无发送回执' };
+  const imageFailureActions = { edit: '原图编辑', draw: '从零生图' };
+
+  function imageFailureInfo(window) {
+    const source = window && window.media && typeof window.media === 'object' && window.media.lastImageFailure;
+    if (!source || typeof source !== 'object') return null;
+    const stage = String(source.stage || '').trim().toLowerCase();
+    const action = String(source.action || '').trim().toLowerCase();
+    const rawCode = String(source.code || '').trim().toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/^IMG_/, '');
+    if (!imageFailureStages[stage] || !imageFailureActions[action]) return null;
+    const httpValue = Number(source.http);
+    const atValue = Number(source.at);
+    const count = value => {
+      const number = Number(value);
+      return Number.isFinite(number) && number >= 0 ? Math.trunc(number) : 0;
+    };
+    return {
+      stage,
+      stageLabel: imageFailureStages[stage],
+      action,
+      actionLabel: imageFailureActions[action],
+      code: imageFailureCodes.has(rawCode) ? rawCode : 'UNKNOWN',
+      http: Number.isFinite(httpValue) && httpValue >= 100 && httpValue <= 599 ? Math.trunc(httpValue) : null,
+      at: Number.isFinite(atValue) && atValue >= 0 ? atValue : null,
+      attempts: count(source.attempts),
+      clicks: count(source.clicks),
+      feedback: Object.prototype.hasOwnProperty.call(imageFailureFeedback, source.feedback) ? source.feedback : 'none',
+    };
+  }
+
+  function imageFailureMarkup(window) {
+    const failure = imageFailureInfo(window);
+    if (!failure) return '';
+    const uncertain = failure.stage === 'send' && (failure.feedback === 'unknown' || failure.code === 'ECHO_UNCONFIRMED' || failure.code === 'UNKNOWN');
+    const policyEdit = failure.stage === 'openlux' && failure.code === 'POLICY' && failure.action === 'edit';
+    const headline = uncertain
+      ? '图片发送回显未确认，未重发'
+      : policyEdit
+        ? 'OpenLux 拒绝本次原图编辑，未出图'
+        : failure.stage === 'openlux'
+          ? 'OpenLux 未完成本次图片请求'
+          : failure.stage === 'grok' ? 'Grok 未完成本次图片请求' : '图片发送未完成';
+    const noResult = failure.stage === 'openlux' && ['NETWORK', 'MODEL_TIMEOUT', 'INVALID_OUTPUT'].includes(failure.code);
+    const output = failure.stage === 'send' ? '未确认' : noResult ? '未取得结果' : '未生成';
+    const notice = failure.feedback === 'confirmed'
+      ? (policyEdit ? '已在原对话发出换图提醒。' : '已在原对话说明情况。')
+      : failure.feedback === 'pending' ? '正在排队发送反馈。'
+      : failure.feedback === 'unknown' ? '反馈回显未确认，不重发。'
+      : failure.feedback === 'held' ? '反馈未发出，原草稿已保留。'
+      : '未自动重试。';
+    const details = [
+      `<span><b>反馈</b>${esc(imageFailureFeedback[failure.feedback])}</span>`,
+      `<span><b>成图</b>${esc(output)}</span>`,
+      `<span><b>阶段</b>${esc(failure.stageLabel)}</span>`,
+      `<span><b>动作</b>${esc(failure.actionLabel)}</span>`,
+      `<span><b>错误码</b>${esc(failure.code)}</span>`,
+      failure.http === null ? '' : `<span><b>HTTP</b>${metric(failure.http)}</span>`,
+      `<span><b>OpenLux 请求</b>${metric(failure.attempts)}</span>`,
+      `<span><b>图片发送点击</b>${metric(failure.clicks)}</span>`,
+      failure.at === null ? '' : `<span><b>时间</b>${esc(timeLabel(failure.at))}</span>`,
+    ].filter(Boolean).join('');
+    return `<div class="image-failure${uncertain ? ' is-uncertain' : ''}" role="status" aria-live="polite"><div class="image-failure-head"><strong>${esc(headline)}</strong><span>${uncertain ? '仅记录反馈，未发起重试。' : notice}</span></div><div class="image-failure-evidence">${details}</div></div>`;
+  }
+
   function imageTurnMetadata(turn) {
     if (!turn || typeof turn !== 'object') return null;
     const action = imageActionLabels[String(turn.imageAction || '').trim().toLowerCase()] || '';
@@ -1112,6 +1178,7 @@
       return esc((text || fallback).slice(0, max));
     };
     const image = imageTurnMetadata(turn);
+    const imageFailure = imageFailureInfo(window);
     const latency = latencyInfo(turn);
     const fields = [
       ['来源字符', metric(turn.sourceChars)],
@@ -1156,10 +1223,12 @@
     if (turn.visionInputFrames) fields.push(['视觉输入帧', metric(turn.visionInputFrames)]);
     if (turn.originalPhase) fields.push(['原图取图', textField(turn.originalPhase)]);
     if (turn.visionSize) fields.push(['Grok 输入尺寸', textField(turn.visionSize)]);
+    const visualRoute = { edit: '编辑原图', director_edit: '导演改图', normal: '常规对话', write: '看图写作', mario_portrait: '个人素材' }[turn.visualDelivery];
+    if (visualRoute) fields.push(['看图判断', textField(visualRoute)]);
     if (turn.editSource) fields.push(['图片模型参考', textField(turn.editSource)]);
     if (turn.editSize) fields.push(['Image 2.6 输入尺寸', textField(turn.editSize)]);
     if (turn.generatedSize || turn.imageSize) fields.push(['出图尺寸', textField(turn.generatedSize || turn.imageSize)]);
-    if (turn.delivery === 'image') fields.push(['交付', '图片']);
+    if (turn.delivery === 'image' && !turn.imageError && !imageFailure) fields.push(['交付', '图片']);
     if (turn.cacheStatus) fields.push(['本地暂存', textField(turn.cacheStatus)]);
     if (String(turn.delivery || '').trim().toLowerCase() === 'markdown') fields.push(['交付', 'Markdown 文件']);
     if (turn.fileBytes !== undefined && turn.fileBytes !== null && turn.fileBytes !== '') fields.push(['文件字节', `${metric(turn.fileBytes)} B`]);
@@ -1194,9 +1263,12 @@
     if (!media) return { summary: '', detail: '', reference: '', send: '' };
     const imageQueue = Number(media.pendingImages) || Number(media.rendering) || Number(media.waitingImages)
       ? `排队 ${media.pendingImages} · 生图中 ${media.rendering} · 待发图片 ${media.waitingImages}` : '';
-    const imageStage = String(window.media.activeImagePhase || '').trim() || currentImageStage(window);
-    const imageHistory = String(window.media.imageStatus || '').trim();
+    const failure = imageFailureInfo(window);
+    const imageStage = String(window.media.activeImagePhase || '').trim() || (failure ? '' : currentImageStage(window));
+    const imageHistory = failure ? '' : String(window.media.imageStatus || '').trim();
+    const failureMarkup = imageFailureMarkup(window);
     const imageLine = [
+      failureMarkup,
       imageQueue ? `<div class="image-model image-model-queue" aria-live="polite">${esc(imageQueue)}</div>` : '',
       imageStage ? `<div class="image-model image-model-current" aria-live="polite">本轮图片：${esc(imageStage)}</div>` : '',
       imageHistory ? `<div class="image-model image-model-history">历史图片回执：${esc(imageHistory)}</div>` : ''

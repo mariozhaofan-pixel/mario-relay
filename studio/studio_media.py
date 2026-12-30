@@ -25,7 +25,7 @@ def photo_dimensions(width,height):
 # address the assistant by merely containing a common word.
 from studio_profile import MENTION_ALIASES as _ADDRESS_NAMES
 _ADDRESS_PATTERN = "(?:" + "|".join(re.escape(name) for name in _ADDRESS_NAMES) + ")"
-_TRAILING_MENTION = re.compile(r"(?<=[\s,。!?、:])@\s*"+_ADDRESS_PATTERN+r"[\s,。!?]*$", re.I)
+_TRAILING_MENTION = re.compile(r"(?<=[\s,。!?、:\u3400-\u9fff])@\s*"+_ADDRESS_PATTERN+r"[\s,。!?]*$", re.I)
 MENTION=re.compile(
     r"^\s*@\s*" + _ADDRESS_PATTERN +
     r"(?=$|[\s:：,，。!！?？]|说话|說話|在吗|在嗎|帮我|幫我|请问|参考这张|看看这张|"

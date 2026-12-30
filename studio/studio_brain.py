@@ -759,17 +759,17 @@ class Brain:
         except Exception:
             return None
 
-    def image_relation(self,kind,previous,latest,active,*,new_reference=False,
+    def image_relation(self,kind,previous,latest,active,*,new_reference=False,previous_status="",
                        cache_key=None,on_usage=None,on_context=None):
         """Resolve overlapping image requests from the same speaker without executing a tool."""
         schema={"type":"object","additionalProperties":False,"required":["task"],
                 "properties":{"task":{"type":"string","enum":["same","new"]}}}
         result=self._provider_call(
-            "同一发言人已有一项图片任务正在执行。判断最新消息是否明确要求额外交付另一张成图。"
-            "补充风格、尺寸、细节、重复要求、提问、催促、闲聊都属于 same。"
-            "明确要求再作一张、改作另一版或提出独立新画面选 new。只判断任务归属。",
+            "同一发言人已有一项图片任务，previous_status 是真实进度。判断最新消息是否要求新的成图。"
+            "仅补充细节、重复旧话、讨论失败、询问进度、催促、闲聊都选 same。"
+            "明确另做一版、明确要求用新参考图重做或提出独立新画面选 new。旧任务失败不等于新委托。",
             {"kind":kind,"accepted_request":_safe_local(previous),"latest":current_input(latest),
-             "different_reference":new_reference},active,schema=schema,cache_key=cache_key,route="fast",
+             "previous_status":previous_status or "处理中","different_reference":new_reference},active,schema=schema,cache_key=cache_key,route="fast",
             on_usage=on_usage,on_context=on_context)
         if isinstance(result,dict) and result.get("task") in ("same","new"):
             return result["task"]
@@ -1071,7 +1071,8 @@ class Brain:
                                    "status":image_task["status"]}
             payload["request"]+=("image_task 是本会话同一发言人已经受理的图片任务。"
                 "进度询问、细节补充和闲聊按当前状态回答或略过，不重复调用生图。"
-                "已提交的画面不能承诺改动。只有明确要求额外成图或新的独立创作才另起任务。")
+                "如已失败或回显不明，按已知结果自然说明，不复述错误码，不推测原因，不重发旧任务。"
+                "只有最新消息明确另作或有独立创作要求，才另起任务。")
         if session:
             payload["request"]+=("需要时用工具读附件、查知识，用 recall_context 查更早原文，核验公开资料。"
                                  "剧本、分镜或导演提示词的实际创作优先选 use_skill，接续原稿要选对来源。"
@@ -1186,14 +1187,18 @@ class Brain:
                 "你负责选择本轮微信任务的交付方式。已收到同一会话的图片。"
                 "要看你自己的自拍或本人照时选 mario_portrait，不沿用别人的图。"
                 "使用附图制作角色卡、角色板、人物设定板等成图时选 director_edit。"
-                "其他基于附图的改造、转绘、做表情等成图选 edit。要求等待下一张时选 normal。"
-                "包括再做一张、换个人等接续要求，无需用户说出导演或 Skill。"
+                "要让附图人物、物品或场景发生变化，或用附图转绘、做表情等成图选 edit。"
+                "人称代词可指向刚才的附图。最新要求再做一张、换个人也可接续，无需说出导演或 Skill。"
+                "image_task 只表示之前的任务。只问进度、讨论失败、要求等待下一张均选 normal。"
                 "要求看图创作故事、文章等文字成品选 write。要用编剧、导演技能、仅咨询、闲聊、要提示词、要求别生成或其他任务选 normal。",
-                {"kind":kind,"latest":model_latest,"recent":payload["recent"][-3:],
+                {"kind":kind,"latest":model_latest,"targeted_mention":targeted,"recent":payload["recent"][-3:],
+                 **({"image_task":payload["image_task"]} if image_task else {}),
                  "reference":"此前同一发言人的原图" if context_photo else form},active,
                 schema=dict(type="object",properties={"delivery":dict(type="string",enum=["normal","director_edit","edit","mario_portrait","write"])},
                             required=["delivery"],additionalProperties=False),
                 route="fast",cache_key=cache_key,on_usage=on_usage,on_context=on_context)
+            if isinstance(selection,dict):
+                report(visualDelivery=selection.get("delivery",""))
             if selection is None and self.link and self.link.state()["code"] in ("network","tls"):
                 return ""
             if active() and isinstance(selection,dict) and selection.get("delivery")=="write":
@@ -1303,7 +1308,7 @@ class Brain:
                     report(delivery="image",imagePhase="正在准备画面说明")
                     brief=self._provider_call(persona,{**payload,"request":
                         "已选择交付成图。为 Image 2.6 写完整独立的画面说明。自由创作时自行选题。"
-                        "附图编辑须说明保留和修改内容。仅输出画面要求。"},
+                        "附图编辑以原图为准，保留未要求更改的人物身份和特征，写明需要修改的部分。仅输出画面要求。"},
                         active,image=image if mode=="edit" else None,schema=_VISUAL_BRIEF,
                         project_text=file_text,cache_key=cache_key,on_usage=on_usage,on_context=on_context)
                     if not active() or not isinstance(brief,dict):
@@ -1326,7 +1331,7 @@ class Brain:
             if name in IMAGE_ACTIONS:
                 prompt=args.get("prompt")
                 if not isinstance(prompt,str) or not prompt.strip() or set(args)!={"prompt"}:
-                    report(providerStatus="local_error")
+                    report(providerStatus="local_error",delivery="image",assetRoute=IMAGE_ACTIONS[name])
                     return ""
                 report(imageTool=name,providerStatus="tool",delivery="image")
                 return ModelAction(IMAGE_ACTIONS[name],redact(prompt.strip()))
@@ -1344,7 +1349,7 @@ class Brain:
                 report(providerStatus="wait")
                 return ModelAction("wait")
             if asset:
-                report(delivery="image",imagePhase="导演正在准备静态资产")
+                report(delivery="image",assetRoute="director_"+mode,imagePhase="导演正在准备静态资产")
             if on_role is not None:
                 on_role(role)
             rules,sources,details=prepare(role,redact(model_latest),project or {},result)

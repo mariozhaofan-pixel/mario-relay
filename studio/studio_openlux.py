@@ -58,6 +58,7 @@ LABELS={
     "INVALID_OUTPUT":"未返回可用图片", "MODEL_TIMEOUT":"图片请求超时",
     "SERVICE":"图片服务暂不可用", "POLICY":"图片服务拒绝此请求", "MODEL_ERROR":"图片处理异常",
     "CANCELLED":"原窗口任务已取消",
+    "PROVIDER_REFUSAL":"Grok 未接受作图要求", "GENERATION_FAILED":"Grok 未完成画面说明",
 }
 
 
@@ -67,6 +68,25 @@ class ImageFailure(Exception):
         self.http=http
         self.label=LABELS[code]+(f" · {http}" if http else "")
         super().__init__(code)
+
+
+def failure_message(code,action):
+    """Only the public outcome goes to the originating conversation."""
+    if code in ("POLICY","PROVIDER_REFUSAL"):
+        return "这张图没过，换一张试试吧" if action=="edit" else "这次没出图，换个描述试试吧"
+    if code=="GENERATION_FAILED":
+        return "这次没能把要求传给图片模型，没出图"
+    if code=="INVALID_REFERENCE":
+        return "这张图没读出来，能再发一下原图吗？"
+    if code=="INVALID_REQUEST":
+        return "这次作图请求没被接受，没出图"
+    if code in ("MODEL_TIMEOUT","NETWORK"):
+        return "这次没拿到出图结果，先不重复提交了"
+    if code in ("SERVICE","RATE_LIMIT","MODEL_UNAVAILABLE","PERMISSION","NOT_CONFIGURED","BALANCE","AUTH"):
+        return "这会儿生图服务用不了，晚点再试吧"
+    if code=="INVALID_OUTPUT":
+        return "这次没拿到能发的图片"
+    return ""
 
 
 def _credential_file():
@@ -267,6 +287,8 @@ class ImageService:
             self._publish(generated=True)
             return output
         except ImageFailure as error:
-            if error.code not in {"INVALID_REFERENCE","INVALID_REQUEST","CANCELLED","POLICY"}:
+            if error.code in {"INVALID_REFERENCE","INVALID_REQUEST","POLICY"}:
+                self._publish()
+            elif error.code!="CANCELLED":
                 self._publish(error)
             raise

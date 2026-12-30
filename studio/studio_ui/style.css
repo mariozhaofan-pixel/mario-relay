@@ -121,6 +121,7 @@ h1 { margin: 0; font-size: clamp(28px, 3vw, 39px); line-height: 1.18; letter-spa
 .group-cadence-control[data-enabled="true"] .group-cadence-state > span { color: var(--mint-deep); }
 .group-cadence-switch { flex: 0 0 auto; position: relative; }
 .group-cadence-switch input { inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.group-cadence-switch .switch-track { pointer-events: none; }
 .group-cadence-switch input:focus-visible + .switch-track { outline: 2px solid var(--mint-deep); outline-offset: 3px; }
 .window-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .window-card { position: relative; min-height: 148px; display: flex; flex-direction: column; justify-content: space-between; padding: 17px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); box-shadow: 0 2px 7px rgba(28,49,38,.015); transition: border .18s ease, box-shadow .18s ease, transform .18s ease; }

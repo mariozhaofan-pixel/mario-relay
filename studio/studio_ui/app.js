@@ -1006,8 +1006,8 @@
     input.disabled = state.groupCooldownBusy;
     control.dataset.enabled = String(enabled);
     copy.textContent = enabled
-      ? '每个群回复后继续监听，10 秒内的普通消息合并判断，@我优先。'
-      : '收到消息就判断是否回复。开启后，回复后的 10 秒内合并普通群消息。';
+      ? '减少插话，回复后合并 10 秒内的普通群消息，优先回应 @我。'
+      : '当前高频接话，没被 @ 也会参与。开启后减少插话，合并 10 秒内的消息。';
     status.textContent = state.groupCooldownBusy ? '保存中…' : enabled ? '回复后合并 10 秒' : '实时回复';
   }
 

@@ -163,6 +163,7 @@ class GroupAttentionTests(unittest.TestCase):
         self.assertLessEqual(len(rendered), 900)
 
     def test_group_prompt_uses_one_cadence_decision(self):
+        self.brain.set_group_cooldown(True)
         batch = (
             ("本轮发言人", "我在做一个开源工具"),
             ("群成员1", "能看看这个报错吗"),

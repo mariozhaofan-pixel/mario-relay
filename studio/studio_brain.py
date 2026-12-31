@@ -1024,6 +1024,24 @@ class Brain:
         def report(**info):
             if on_context and active():
                 on_context(info)
+        if (targeted and not with_address(latest) and not ordered and not batch_context
+                and not image and not visual_kind and not attachments and not preview):
+            # The same-sender join window elapsed without a question or attachment.
+            # A ping needs the voice, not a search through unrelated earlier tasks.
+            report(contextMode="mention",recentTurns=0,contextHits=0)
+            payload=dict(kind=kind,latest=model_latest,targeted_mention=True,
+                         request="群友只点了你的名字。按你的口吻简短自然地回应，让他接着说。不要猜旧话题或声称执行了任务。")
+            schema=dict(type="object",properties={"reply":{"type":"string","description":"简短、非空的微信正文"}},
+                        required=["reply"],additionalProperties=False)
+            result=self._provider_call(redact(self._setting("persona",DEFAULT_PERSONA))[:4000],
+                payload,active,schema=schema,cache_key=cache_key,route="main",
+                on_usage=on_usage,on_context=on_context)
+            if not active() or not isinstance(result,dict):
+                return ""
+            value=result.get("reply") if result.get("action","reply")=="reply" else None
+            answer=redact(_CONTROL.sub("",value).strip()) if isinstance(value,str) else ""
+            report(providerStatus="reply" if answer else "empty_reply")
+            return answer
         sticker=visual_kind in ("sticker","animated") and not ordered and not preview
         bare=sticker and latest==MEDIA and not attachments and not batch_context
         key=tone=""

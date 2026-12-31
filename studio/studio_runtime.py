@@ -335,6 +335,7 @@ class Channel:
     weixin_folder: object = field(default=None,repr=False)
     files: FileInbox = field(default_factory=FileInbox,repr=False)
     pending_addresses: dict = field(default_factory=dict,repr=False)
+    last_mention: tuple | None = field(default=None,repr=False)
     opened_at: float = field(default_factory=time.time)
     header_missing_at: float | None = None
     model_seq: int | None = None
@@ -1006,19 +1007,29 @@ class Runtime:
         speaker=added[0][3] if len(added)==1 and len(added[0])>3 else None
         if len(added)==1 and speaker not in c.pending_addresses and added[0][1]!=media.MEDIA:
             pair=self.open_mention(c.rows,c.opened_at)
-            if pair and pair[1]==added[0]:
+            if pair and pair[1]==added[0] and pair[1][3:]!=c.last_mention:
                 c.stats["joined_mentions"]+=1
                 return [pair[0]]
         parsed=[]
         for row in added:
             who=row[3] if len(row)>3 and row[0]=="left" else None
             text=row[1]
+            if who and text!=media.MEDIA and who in c.pending_addresses:
+                # The question replaces an unanswered ping even if its short
+                # reply is already waiting in the queue behind another job.
+                for job in tuple(c.group_jobs):
+                    if (job.speaker==who and job.mention_until==c.pending_addresses[who]
+                            and not (job.ticket or job.picture or job.files or job.visual_reference)):
+                        if c.staged_job is job:
+                            self.discard(c)
+                        del c.group_jobs[job]
             if row[0]=="left" and media.addressed(text):
                 c.stats["addressed"]+=1
                 if who:
                     if media.with_address(text):
                         c.pending_addresses.pop(who,None)
                     else:
+                        c.last_mention=row[3:]
                         c.pending_addresses[who]=self.clock()+35
             elif who and text!=media.MEDIA and c.pending_addresses.pop(who,None) is not None:
                 if "@" not in media.normalized(text):
@@ -1196,6 +1207,29 @@ class Runtime:
             self.status(c,"思考中")
             callback()
 
+    @staticmethod
+    def queued_source(c,job,*,refresh=False):
+        """A native group mention stays bound to one incoming item across layout changes."""
+        if not (job.mentioned and job.request_native_id and job.speaker and not job.order
+                and not job.picture and job.request[1]!=media.MEDIA):
+            return send.queued_visible(c.rows,job.request)
+        matches=[row for row in c.rows or () if c.native_ids.get(row[2])==job.request_native_id]
+        if len(matches)!=1:
+            return False
+        row=matches[0]
+        if (len(row)<5 or row[0]!="left" or row[3]!=job.speaker
+                or row[1].strip()!=job.request[1].strip() or not send.queued_visible(c.rows,row)):
+            return False
+        if refresh and not job.ticket and not job.turn.get("clicks"):
+            # The fast native append inherits the preceding clock label. The
+            # full reader can supply a different one for this very same item.
+            if row[1]!=job.request[1] or row[4:]!=job.request[4:]:
+                if job.mention_until is not None and c.last_mention==job.request[3:]:
+                    c.last_mention=row[3:]
+                job.request=row
+                c.stats["mention_reanchors"]+=1
+        return send._request_index(c.rows,job.request,queued=True)==c.rows.index(row)
+
     def promote_group_job(self,c):
         """Pictures take the next free slot, without displacing a staged draft."""
         if c.writing or c.stop.is_set() or c.read_only or not c.baseline or c.header_missing_at is not None:
@@ -1279,10 +1313,10 @@ class Runtime:
                     del c.group_jobs[job]
                     self.transfer_status(job,"群聊原消息已变化")
                     continue
-            elif not send.queued_visible(c.rows,job.request):
+            elif not self.queued_source(c,job,refresh=True):
                 job.turn["phase"]="等待原请求可见"
                 if c.turn is job.turn:
-                    self.status(c,job.turn["phase"],False)
+                    self.status(c,job.turn["phase"],job.mentioned)
                 continue
             c.staged_job=job
             c.turn=job.turn
@@ -1950,8 +1984,6 @@ class Runtime:
     def reason(self,c,seq,rows,expires,current,ref,job):
         pinned_ref=current[1]!=media.MEDIA or bool(ref and ref.kind in ("sticker","animated"))
         def valid():
-            if job.mention_until is not None and c.pending_addresses.get(job.speaker)!=job.mention_until:
-                return False
             return (not c.stop.is_set() and (not job.owner or not job.owner.stop.is_set())
                     and job in c.group_jobs and self.clock()<expires and
                     (pinned_ref or job.turn.get("writingTask") or ref is None or c.owns_reference(ref)))
@@ -2784,7 +2816,7 @@ class Runtime:
                     c.group_jobs.pop(job,None)
                     self.transfer_status(job,"群聊授权或窗口已变化")
                     return
-                if not picture and not job.proactive and job.route_seq is None and not send.queued_visible(c.rows,job.request):
+                if not picture and not job.proactive and job.route_seq is None and not self.queued_source(c,job):
                     self.discard(c)
                     self.status(c,"原请求已变化")
                     return
@@ -2843,7 +2875,9 @@ class Runtime:
         armed=False
         confirmed_id=None
         def valid():
-            pinned=job and c.baseline and (picture or job.feedback is not None or send.queued_visible(c.rows,job.request))
+            pinned=job and c.baseline and (picture or job.feedback is not None or self.queued_source(c,job))
+            if not armed and job and job.mentioned and job.request_native_id and not job.proactive and not pinned:
+                return False
             if job and job.reminder and not armed:
                 if (not any(w is job.reminder for w in c.waiting_references.values()) or
                         (job.reminder.reference and job.reminder.reference.original)):
@@ -2884,7 +2918,7 @@ class Runtime:
                                 reply,_,expires=other.result
                                 if (other.speaker!=job.speaker or not isinstance(reply,str)
                                         or other.turn.get("delivery")=="markdown" or self.clock()>=expires
-                                        or not send.queued_visible(c.rows,other.request)):
+                                        or not self.queued_source(c,other)):
                                     continue
                                 if len(value)+sum(map(len,parts))+len(reply)>460:
                                     break
@@ -3129,6 +3163,9 @@ class Runtime:
                     c.check_draft_at=0
                 c.stats[phase.lower()]+=1
                 if c.kind=="group" and armed and phase in ("CONFIRMED","UNKNOWN"):
+                    if (timed_job and timed_job.mention_until is not None
+                            and c.pending_addresses.get(timed_job.speaker)==timed_job.mention_until):
+                        del c.pending_addresses[timed_job.speaker]
                     c.group_reply_after=self.clock()+GROUP_REPLY_INTERVAL if self.group_cooldown else 0
                     if job and not (picture or markdown or job.order or job.proactive or turn.get("isWork")):
                         c.group_answered_through=max(c.group_answered_through,job.recognized_at)

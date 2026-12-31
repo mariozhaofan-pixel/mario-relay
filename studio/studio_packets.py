@@ -1,7 +1,6 @@
 """Native Weixin red packet cards in a selected detached chat."""
 from __future__ import annotations
 
-from collections import deque
 from contextlib import closing
 import sqlite3
 import time
@@ -212,14 +211,26 @@ def ticket(target, native):
     return f"{target.born_high}.{target.born_low}.{native}"
 
 
-def reserve(path, target, native):
+def reserve(path, target, native, *, fresh=False):
+    """Keep each occurrence of a recycled Weixin row in a separate receipt."""
     with closing(sqlite3.connect(path, timeout=.5)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS studio_red_packets(
             scope TEXT NOT NULL, card TEXT NOT NULL, at REAL NOT NULL, opened INTEGER NOT NULL,
             pressed INTEGER NOT NULL, outcome TEXT NOT NULL, closed INTEGER NOT NULL,
             PRIMARY KEY(scope,card))""")
-        return db.execute("INSERT OR IGNORE INTO studio_red_packets VALUES(?,?,?,0,0,'pending',0)",
-                          (target.id, ticket(target,native), time.time())).rowcount == 1
+        base = ticket(target, native)
+        last = db.execute("""SELECT card,outcome FROM studio_red_packets
+            WHERE scope=? AND (card=? OR card GLOB ?) ORDER BY rowid DESC LIMIT 1""",
+            (target.id, base, base+"#*")).fetchone()
+        if last:
+            if not fresh or last[1] not in ("claimed", "ended"):
+                return None
+            occurrence = int(last[0].partition("#")[2] or "1") + 1
+            native = f"{native}#{occurrence}"
+        db.execute("INSERT INTO studio_red_packets VALUES(?,?,?,0,0,'pending',0)",
+                   (target.id, ticket(target,native), time.time()))
+        return native
 
 
 def finish(path, target, native, result):
@@ -258,7 +269,7 @@ def stats(path, scope):
 class Watch:
     """Frame-local evidence is discarded as soon as the card has been handled."""
     def __init__(self):
-        self.known = deque(maxlen=256)
+        self.known = set()
         self.ready = False
         self.counts = {}
         self.active = False
@@ -266,7 +277,7 @@ class Watch:
     def prime(self, target):
         found = cards(target)
         if found is not None:
-            self.known.extend(row["id"] for row in found)
+            self.known = {row["id"] for row in found if not row["done"]}
             self.ready = True
 
     def candidates(self, target, packet, live):
@@ -275,24 +286,33 @@ class Watch:
             if not self.ready:
                 self.prime(target)
             return ()
-        if not likely(frame):
+        if frame is None:
             return ()
-        found = cards(target) or ()
+        # RecyclerListView assigns the same RuntimeId to different messages.
+        # A baseline or handled card occupies a slot only while still present.
+        if not likely(frame):
+            self.known.clear()
+            return ()
+        found = cards(target)
+        if found is None:
+            return ()
+        if self.known:
+            self.known.intersection_update(row["id"] for row in found if not row["done"])
         fresh = []
         for card in found:
-            if card["id"] in self.known or card["done"]:
+            if card["done"] or card["id"] in self.known:
                 continue
             if incoming(target, frame, card):
                 fresh.append(card)
         return fresh
 
     def run(self, target, packet, card, path, active):
-        if not active() or card["id"] in self.known:
+        if not active() or card["done"] or card["id"] in self.known:
             return False
-        if not reserve(path, target, card["id"]):
-            self.known.append(card["id"])
+        receipt_id = reserve(path, target, card["id"], fresh=self.ready)
+        self.known.add(card["id"])
+        if receipt_id is None:
             return False
-        self.known.append(card["id"])
         self.active = True
         self.counts = dict(self.counts, pending=1, lastStatus="正在拆红包", at=time.time())
         result = dict(opened=False, pressed=False, outcome="", detail=False, closed=False, coverClosed=False)
@@ -300,7 +320,7 @@ class Watch:
             process(target, card, frame_view(target, packet), active, result)
         finally:
             self.active = False
-            finish(path, target, card["id"], result)
+            finish(path, target, receipt_id, result)
             self.counts = stats(path, target.id)
             if result["opened"] and (not result["coverClosed"] or (result["detail"] and not result["closed"])):
                 self.counts["lastStatus"] += " · 关窗未确认"

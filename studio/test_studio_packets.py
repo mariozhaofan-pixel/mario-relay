@@ -114,6 +114,97 @@ class Packets(unittest.TestCase):
             work.assert_called_once()
             self.assertEqual((watch.counts["opened"],watch.counts["claimed"]),(1,0))
 
+    def test_recycled_runtime_id_is_new_after_a_claimed_card_disappears(self):
+        t = target("group")
+        first_packet, first = frame(t, card_id="recycled")
+        blank_packet, _ = frame(t, card_id="recycled")
+        next_packet, next_card = frame(t, card_id="recycled")
+        watch = packets.Watch()
+        watch.ready = True
+
+        def claimed(_target, _card, _frame, active, result):
+            self.assertTrue(active())
+            result.update(opened=True, pressed=True, outcome="claimed",
+                          detail=True, closed=True, coverClosed=True)
+
+        with patch.object(packets, "cards", return_value=[first]) as read, \
+             patch.object(packets, "process", side_effect=claimed) as work:
+            self.assertEqual(watch.candidates(t, first_packet, True), [first])
+            self.assertTrue(watch.run(t, first_packet, first, self.path, lambda: True))
+            self.assertFalse(watch.candidates(t, first_packet, True))
+            read.return_value = [dict(first, claimed=True, done=True)]
+            self.assertFalse(watch.candidates(t, first_packet, True))
+            read.return_value = [next_card]
+            self.assertEqual(watch.candidates(t, next_packet, True), [next_card])
+            self.assertTrue(watch.run(t, next_packet, next_card, self.path, lambda: True))
+            self.assertFalse(watch.candidates(t, next_packet, True))
+            read.return_value = []
+            self.assertFalse(watch.candidates(t, blank_packet, True))
+            restarted = packets.Watch()
+            restarted.prime(t)
+            read.return_value = [next_card]
+            self.assertEqual(restarted.candidates(t, next_packet, True), [next_card])
+            self.assertTrue(restarted.run(t, next_packet, next_card, self.path, lambda: True))
+            self.assertFalse(restarted.candidates(t, next_packet, True))
+
+        self.assertEqual(work.call_count, 3)
+        self.assertEqual(packets.stats(self.path, t.id)["seen"], 3)
+        self.assertEqual(packets.stats(self.path, t.id)["claimed"], 3)
+
+    def test_unconfirmed_card_does_not_retry_after_disappearance_or_reload(self):
+        t = target("group")
+        pending_packet, pending_card = frame(t, card_id="pending")
+        blank_packet, _ = frame(t, card_id="pending")
+        watch = packets.Watch()
+        watch.ready = True
+
+        def uncertain(_target, _card, _frame, active, result):
+            self.assertTrue(active())
+            result.update(opened=True, pressed=True, outcome="unconfirmed",
+                          detail=False, closed=False, coverClosed=False)
+
+        with patch.object(packets, "cards", side_effect=[[pending_card], [], [pending_card], [], [pending_card]]), \
+             patch.object(packets, "process", side_effect=uncertain) as work:
+            self.assertEqual(watch.candidates(t, pending_packet, True), [pending_card])
+            self.assertTrue(watch.run(t, pending_packet, pending_card, self.path, lambda: True))
+            self.assertFalse(watch.candidates(t, blank_packet, True))
+            self.assertEqual(watch.candidates(t, pending_packet, True), [pending_card])
+            self.assertFalse(watch.run(t, pending_packet, pending_card, self.path, lambda: True))
+            restarted = packets.Watch()
+            restarted.prime(t)
+            self.assertEqual(restarted.candidates(t, pending_packet, True), [pending_card])
+            self.assertFalse(restarted.run(t, pending_packet, pending_card, self.path, lambda: True))
+
+        self.assertEqual(work.call_count, 1)
+        self.assertEqual(packets.stats(self.path, t.id)["seen"], 1)
+        self.assertEqual(packets.stats(self.path, t.id)["claimed"], 0)
+
+    def test_unclaimed_prime_becomes_eligible_after_blank_frame_and_row_reuse(self):
+        t = target("group")
+        historical_packet, historical = frame(t, card_id="recycled-prime")
+        blank_packet, _ = frame(t, card_id="recycled-prime")
+        blank_packet.clear()
+        next_packet, next_card = frame(t, card_id="recycled-prime")
+        watch = packets.Watch()
+
+        def claimed(_target, _card, _frame, active, result):
+            self.assertTrue(active())
+            result.update(opened=True, pressed=True, outcome="claimed",
+                          detail=True, closed=True, coverClosed=True)
+
+        with patch.object(packets, "cards", side_effect=[[historical], [historical], [next_card], [next_card]]), \
+             patch.object(packets, "process", side_effect=claimed) as work:
+            watch.prime(t)
+            self.assertFalse(watch.candidates(t, historical_packet, True))
+            self.assertFalse(watch.candidates(t, blank_packet, True))
+            self.assertEqual(watch.candidates(t, next_packet, True), [next_card])
+            self.assertTrue(watch.run(t, next_packet, next_card, self.path, lambda: True))
+            self.assertFalse(watch.candidates(t, next_packet, True))
+
+        self.assertEqual(work.call_count, 1)
+        self.assertEqual(packets.stats(self.path, t.id)["seen"], 1)
+        self.assertEqual(packets.stats(self.path, t.id)["claimed"], 1)
+
     def test_existing_cover_or_changed_button_is_untouched(self):
         t = target()
         packet, card = frame(t)

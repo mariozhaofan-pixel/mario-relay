@@ -147,7 +147,7 @@
     return parts.join(' · ');
   }
 
-  const mediaFields = ['received', 'images', 'stickers', 'animated', 'stickerInputs', 'stickerDecisions', 'stickerSkips', 'stickerRecovered', 'originals', 'vision', 'generated', 'edits', 'previews', 'actions', 'echoes', 'confirmed', 'unknown', 'visibleReferences', 'localImages', 'originalInputs', 'previewInputs', 'viewerOriginals', 'viewerAttempts', 'waitingPhotos', 'photoFollowups', 'rendering', 'pendingImages', 'waitingImages', 'imageTools', 'imageRequests', 'imageFailed', 'imageRechecks', 'lateImages'];
+  const mediaFields = ['received', 'images', 'stickers', 'animated', 'stickerInputs', 'stickerDecisions', 'stickerSkips', 'stickerRecovered', 'stickerLearned', 'stickerHits', 'originals', 'vision', 'generated', 'edits', 'previews', 'actions', 'echoes', 'confirmed', 'unknown', 'visibleReferences', 'localImages', 'originalInputs', 'previewInputs', 'viewerOriginals', 'viewerAttempts', 'waitingPhotos', 'photoFollowups', 'rendering', 'pendingImages', 'waitingImages', 'imageTools', 'imageRequests', 'imageFailed', 'imageRechecks', 'lateImages'];
   const referenceKinds = { image: '图片', sticker: '贴图', animated: '动图' };
 
   function mediaInfo(window) {
@@ -1321,7 +1321,9 @@
     if (turn.portraitIndexError) fields.push(['肖像索引', '写入失败']);
     if (turn.portraitMissing === true) fields.push(['本人角色板', '未绑定']);
     if (turn.transferStatus) fields.push(['代回群聊', textField(turn.transferStatus, '未提供', 56)]);
-    if (turn.visionSource) fields.push(['Grok 看图', textField(turn.visionSource)]);
+    if (turn.stickerMemory === 'learned') fields.push(['表情本地记忆', '已记住，下次直接查本地记录']);
+    if (turn.stickerMemory === 'hit') fields.push(['表情本地记忆', '已复用，未重复送视觉模型']);
+    if (turn.visionSource && turn.stickerMemory !== 'hit') fields.push(['Grok 看图', textField(turn.visionSource)]);
     if (turn.visionKind) fields.push(['视觉内容', ({sticker:'贴图', animated:'动图采样', image:'图片'})[turn.visionKind] || '图片']);
     if (turn.visionInputFrames) fields.push(['视觉输入帧', metric(turn.visionInputFrames)]);
     if (turn.originalPhase) fields.push(['原图取图', textField(turn.originalPhase)]);
@@ -1383,9 +1385,9 @@
     if (media.rwTemp) process.push(['RWTemp 原图匹配', media.rwTempMatches]);
     const cells = values => values.map(([label, value]) => `<div><span>${label}</span><b>${value}</b></div>`).join('');
     const folder = canUploadReference(window) ? `<div class="media-folder"><button type="button" class="media-folder-button" data-reference-folder data-reference-folder-scope="${esc(window.id)}" data-reference-folder-enabled="${media.folderBound ? 'false' : 'true'}">${media.folderBound ? '解除原图目录' : '选择本会话的原图目录'}</button><span>${media.autoFolder ? '已关联本会话，照片从 RWTemp 或微信查看器取原图' : '仅匹配近期同图，取消勾选即解除'}</span></div>` : '';
-    const stickerNote = (media.stickerInputs || media.stickerDecisions || media.stickerSkips || media.stickerRecovered)
-      ? '<div class="image-model">贴图处理按调用计数，贴图可附着后续文字请求</div>' : '';
-    const stickerProcess = [['贴图送视觉', media.stickerInputs], ['贴图模型决策', media.stickerDecisions], ['贴图不接话', media.stickerSkips], ['贴图滚动找回', media.stickerRecovered]];
+    const stickerNote = (media.stickerInputs || media.stickerDecisions || media.stickerSkips || media.stickerRecovered || media.stickerLearned || media.stickerHits)
+      ? '<div class="image-model">表情先记入本地索引，后续按上下文直接复用记录</div>' : '';
+    const stickerProcess = [['贴图送视觉', media.stickerInputs], ['贴图模型决策', media.stickerDecisions], ['贴图不接话', media.stickerSkips], ['贴图滚动找回', media.stickerRecovered], ['本地记住表情', media.stickerLearned], ['复用本地表情', media.stickerHits]];
     process.push(...stickerProcess, ['上下文原图命中', metric(window.media.indexedReferences)]);
     const detail = `<div class="evidence-layer"><span class="evidence-layer-title">媒体接收</span><div class="evidence-grid media-grid">${cells(receive)}</div></div><div class="evidence-layer"><span class="evidence-layer-title">媒体处理</span>${state.data?.imageModel ? `<div class="image-model">图片模型 · ${esc(state.data.imageModel)}</div>` : ''}${stickerNote}<div class="evidence-grid media-grid">${cells(process)}</div></div>${folder}`;
     const ref = pendingReference(window);

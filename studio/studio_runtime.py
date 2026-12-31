@@ -1985,7 +1985,16 @@ class Runtime:
                     latest,document=manuscript_quote
                     ref=job.visual_reference=None
                     turn.update(quotedWork=True,sourceChars=len(latest))
-            if ref and not ref.original and self.live:
+            sticker=bool(ref and ref.kind in ("sticker","animated"))
+            bare=bool(sticker and latest==media.MEDIA and not (job.files or job.order or job.group_batch))
+            # Pin the same sample for matching and recognition. A GIF can repaint
+            # while a linked caption or an unrelated window is being processed.
+            sample=ref.thumbnail if sticker else None
+            remembered=None
+            if sticker and not job.order and hasattr(self.brain,"sticker_memory"):
+                remembered=self.brain.sticker_memory(c.target.id,sample,ref.sticker_key)
+            reuse=bool(bare and remembered and remembered[1])
+            if ref and not bare and not ref.original and self.live:
                 folder=c.media_folder
                 bound=c.weixin_folder
                 since=time.time()-(self.clock()-ref.at)-15
@@ -2057,7 +2066,9 @@ class Runtime:
                 return
             if ref and ref.original:
                 self.index_original(c,ref)
-            data=ref.data if ref else None
+            data=None
+            if ref and not reuse:
+                data=(ref.original or sample) if sticker else ref.data
             if data and c.kind=="group" and not media.group_visual_allowed(data,self.ocr()):
                 data=None
                 with self.lock:
@@ -2066,17 +2077,22 @@ class Runtime:
             if not valid():
                 return
             inputs={}
+            if sticker and (data or reuse or bare):
+                inputs["visual_kind"]=turn["visionKind"]=ref.kind
+                if remembered is not None and (data or reuse):
+                    inputs["sticker_memory"]=remembered
+            if reuse:
+                report("已匹配本地表情")
             if data:
                 with self.lock:
-                    c.stats["original_inputs" if ref.original else "preview_inputs"]+=1
+                    if not sticker:
+                        c.stats["original_inputs" if ref.original else "preview_inputs"]+=1
                     turn["visionKind"]=ref.kind
-                    if ref.kind in ("sticker","animated"):
-                        c.stats["sticker_inputs"]+=1
                     turn["visionSource"]=(ref.original_source or "原图") if ref.original else "窗口预览"
                     if ref.original:
                         turn["originalPhase"]="已取得微信原图" if ref.original_source else "已匹配原图"
                 report("识别图片与表情")
-                inputs=dict(image=data,visual_kind=ref.kind)
+                inputs.update(image=data,visual_kind=ref.kind)
                 if turn.get("previewOnly") and not ref.original:
                     inputs["preview_only"]=True
                 if ref.portrait_asset is not None:
@@ -2141,6 +2157,15 @@ class Runtime:
                             for key in ("ragMs","modelMs"):
                                 if key in details:
                                     job.timing(**{key:turn.get("latency",{}).get(key,0)+details.pop(key)})
+                        memory=details.get("stickerMemory")
+                        if memory and memory!=turn.get("stickerMemory"):
+                            if remembered and memory in ("hit","learned"):
+                                ref.sticker_key=remembered[0]
+                            if memory=="hit":
+                                c.stats["sticker_hits"]+=1
+                                turn.pop("visionSource",None)
+                            elif memory=="learned":
+                                c.stats["sticker_learned"]+=1
                         if details.get("modelRoute")=="codex":
                             report("Codex CLI 接管中")
                         for field in ("codexMs","codexTokens"):
@@ -2170,6 +2195,10 @@ class Runtime:
                                             on_memory=memories.append,on_role=use_role,project=project,
                                             on_context=context,on_usage=usage,cache_key=c.cache_key,**inputs)
             answer=ask()
+            if sticker and data and turn.get("stickerMemory")!="hit":
+                with self.lock:
+                    c.stats["sticker_inputs"]+=1
+                    c.stats["original_inputs" if ref.original else "preview_inputs"]+=1
             if (isinstance(answer,media.ModelAction) and answer.action in ("wait","edit")
                     and answer.portrait is None and not ref and not job.order and not job.held_reply and current[1]!=media.MEDIA
                     and speaker and valid()):
@@ -2216,10 +2245,10 @@ class Runtime:
                     c.image_request=None
                 if answer:
                     c.stats["model_decisions"]+=1
-                    if data:
+                    if data and turn.get("stickerMemory")!="hit":
                         c.stats["vision"]+=1
-                        if turn.get("visionKind") in ("sticker","animated"):
-                            c.stats["sticker_decisions"]+=1
+                    if turn.get("visionKind") in ("sticker","animated"):
+                        c.stats["sticker_decisions"]+=1
                 if isinstance(answer,GroupCommand):
                     if c.kind=="dm" and inputs.get("can_delegate"):
                         self.delegate_group(c,job,answer)

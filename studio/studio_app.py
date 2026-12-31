@@ -316,6 +316,8 @@ class Studio:
                     stickerDecisions=counters.get("sticker_decisions",0),
                     stickerSkips=counters.get("sticker_skips",0),
                     stickerRecovered=counters.get("sticker_recovered",0),
+                    stickerLearned=counters.get("sticker_learned",0),
+                    stickerHits=counters.get("sticker_hits",0),
                     indexedReferences=counters.get("reference_index_hits",0),
                     activeImagePhase=next((j.turn.get("imagePhase") for j in rendering
                                            if j.turn.get("imagePhase")),""),

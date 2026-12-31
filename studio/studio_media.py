@@ -128,6 +128,7 @@ class Reference:
     index_key:str=field(default_factory=lambda:uuid.uuid4().hex,repr=False)
     indexed_as:str|None=field(default=None,repr=False)
     portrait_asset:int|None=None
+    sticker_key:str=field(default="",repr=False)
 
     @property
     def data(self):

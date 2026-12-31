@@ -249,6 +249,7 @@ class Brain:
         self.route_mode=self._setting("model_route","main")
         self.group_cooldown=self._setting("group_cooldown","0")=="1"
         self.auto_open_packets=self._setting("auto_open_packets","0")=="1"
+        self.codex_fallback=self._setting("codex_fallback","0")=="1"
         self.context=ContextStore(self.db_path)
 
     def _connect(self):
@@ -409,6 +410,14 @@ class Brain:
                     from studio_quoted_photo import matches
                     if matches(photo,thumbnail):
                         return ident
+
+    def set_codex_fallback(self,enabled):
+        if type(enabled) is not bool:
+            raise ValueError("invalid Codex fallback")
+        with self._lock,self._database() as con:
+            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('codex_fallback',?)",
+                        ("1" if enabled else "0",))
+            self.codex_fallback=enabled
 
     def set_auto_open_packets(self,enabled):
         if type(enabled) is not bool:
@@ -703,6 +712,14 @@ class Brain:
                 inputs["cache_key"]=cache_key
             if on_context:
                 inputs["on_context"]=on_context
+            if self.codex_fallback:
+                from relay_grok_api import FALLBACK_CODES
+                client.codex_enabled=lambda: self.codex_fallback and not self._closed
+                if self.link:
+                    client.on_denied=self.link.record
+                    reason=self.link.state().get("code","")
+                    if reason in FALLBACK_CODES:
+                        client.codex_reason=reason
             reusable=False
             try:
                 try:
@@ -718,13 +735,14 @@ class Brain:
                         raise
                     result=client.call(system,payload,schema,timeout=22,**inputs)
                 reusable=True
-                if self.link:
+                if self.link and not getattr(client,"codex_reason",""):
                     self.link.record()
                 return result
             except GrokFailure as exc:
                 status=str(exc)
                 if status not in {"provider_refusal","output_limit","incomplete","network","tls","timeout","auth",
-                                  "billing_required","permission_denied","quota_rate","tool_call_limit","stale"}:
+                                  "billing_required","permission_denied","quota_rate","tool_call_limit","stale",
+                                  "codex_unavailable","codex_timeout","codex_output","codex_auth","codex_limit"}:
                     status="provider_error"
                 if self.link and status in ("network","tls","timeout","auth","permission_denied","quota_rate","billing_required"):
                     self.link.record(status)

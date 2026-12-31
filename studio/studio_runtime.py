@@ -2141,12 +2141,18 @@ class Runtime:
                             for key in ("ragMs","modelMs"):
                                 if key in details:
                                     job.timing(**{key:turn.get("latency",{}).get(key,0)+details.pop(key)})
+                        if details.get("modelRoute")=="codex":
+                            report("Codex CLI 接管中")
+                        for field in ("codexMs","codexTokens"):
+                            if field in details:
+                                details[field]+=turn.get(field,0)
                         turn.update(details)
             def usage(model,counts):
                 with self.lock:
                     if not valid():
                         return
-                    turn["model"]=model
+                    if turn.get("modelRoute")!="codex":
+                        turn["model"]=model
                     for name,key in (("inputTokens","input_tokens"),("outputTokens","output_tokens"),("cachedTokens","cached_tokens")):
                         if key in counts:
                             turn[name]=turn.get(name,0)+counts[key]
@@ -2344,7 +2350,10 @@ class Runtime:
                        "empty_reply":"模型未返回文字",
                        "tls":"Grok TLS 连接异常",
                        "network":"Grok 网络异常","timeout":"Grok 请求超时","auth":"Grok 凭据不可用",
-                       "quota_rate":"Grok 额度或频率受限","billing_required":"Grok 额度不足",
+                       "quota_rate":"Grok 额度或频率受限","billing_required":"Grok 余额不足或本月消费已达上限",
+                       "codex_unavailable":"Codex CLI 不可用","codex_auth":"Codex CLI 需要登录",
+                       "codex_limit":"Codex 用量已达上限","codex_timeout":"Codex CLI 响应超时",
+                       "codex_output":"Codex CLI 未返回有效结果",
                        "permission_denied":"Grok API 权限不足","provider_error":"Grok API 返回异常",
                        "tool_call_limit":"本轮工具调用已达上限","local_error":"本地请求处理异常"}.get(
                        turn.get("providerStatus"),"本次未生成回复")

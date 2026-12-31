@@ -21,6 +21,7 @@ ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 import studio_capture as capture
 import studio_drafts
 import studio_catalog
+import studio_codex
 from studio_profile import GROUP_AUDIENCES, MODEL
 from studio_brain import Brain
 from studio_harness import TOOL_NAMES
@@ -169,6 +170,7 @@ class Studio:
         from studio_openlux import ImageService
         self.images=ImageService()
         self.brain=Brain(self.live/"studio-knowledge.sqlite3",image_service=self.images)
+        self.codex_installed=bool(studio_codex.executable())
         self.runtime=Runtime(self.brain,None if standby else self.live/"studio-receipts.sqlite3")
         self.usage=UsageLedger(self.live)
         self.runtime.usage=self.usage
@@ -477,6 +479,8 @@ class Studio:
                         imageService=self.images.state(),routing=self.routing(),
                         groupCooldown=self.runtime.group_cooldown,
                         autoOpenPackets=self.runtime.auto_open_packets,
+                        codexFallback=getattr(self.brain,"codex_fallback",False),
+                        codexInstalled=getattr(self,"codex_installed",False),
                         harness=dict(enabled=self.own,tools=list(TOOL_NAMES) if self.own else [],model=self.model),
                         windows=windows,events=events,skills=self.skills,indexed=sum(self.rag_counts.values()),
                         **settings)
@@ -592,6 +596,15 @@ class Studio:
                     self.legacy.pause(b["paused"])
                 else:
                     raise Problem("没有运行中的监听服务")
+            elif action=="codex-fallback":
+                enabled=b.get("enabled")
+                if type(enabled) is not bool:
+                    raise Problem("请选择是否启用 Codex CLI 备用")
+                self.codex_installed=bool(studio_codex.executable())
+                if enabled and not self.codex_installed:
+                    raise Problem("未找到 Codex CLI，请先安装并登录")
+                self.brain.set_codex_fallback(enabled)
+                return dict(ok=True,codexFallback=self.brain.codex_fallback)
             elif action=="auto-open-packets":
                 enabled=b.get("enabled")
                 if type(enabled) is not bool:
@@ -896,6 +909,7 @@ def serve(app):
                               healthy=healthy,model=app.model,routing=app.routing(),imageService=app.images.state(),
                               groupCooldown=app.runtime.group_cooldown,
                               autoOpenPackets=app.runtime.auto_open_packets,
+                              codexFallback=app.brain.codex_fallback,codexInstalled=app.codex_installed,
                               grokService=app.brain.link.state() if app.brain.link else None,
                               paused=app.paused,channels=channels)
                 try:

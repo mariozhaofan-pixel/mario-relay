@@ -10,7 +10,7 @@ LABELS={
     "credential_unavailable":"未配置 Grok，请运行 configure.py",
     "tls":"Grok TLS 连接异常", "network":"Grok 网络异常", "timeout":"Grok 连接超时",
     "auth":"Grok 凭据不可用", "permission_denied":"Grok 权限不足",
-    "quota_rate":"Grok 频率受限", "billing_required":"Grok 额度不足",
+    "quota_rate":"Grok 频率受限", "billing_required":"Grok 余额不足或本月消费已达上限",
     "missing":"未列出配置的模型", "provider_error":"Grok 接口异常",
 }
 

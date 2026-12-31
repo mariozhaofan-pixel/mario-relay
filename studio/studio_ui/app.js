@@ -73,7 +73,7 @@
     return { available: true, owner: text(value.owner, 120), checkedAt: date(value.checked_at), repos, status: repos.length ? 'ready' : 'empty' };
   }
 
-  const state = { data: null, filter: 'all', search: '', librarySearch: '', libraryScope: '*', selected: new Set(), serverSelected: new Set(), groupReplies: new Map(), groupCooldown: false, groupCooldownBusy: false, autoOpenPackets: false, packetBusy: false, kinds: {}, library: [], ragCatalog: readRagCatalog(), ragVisible: [], repositories: parseRepositories(null), repositoriesLoading: false, context: [], contextScope: '', contextSearch: '', contextRequestId: 0, contextSearchTimer: null, contextLoadedAt: 0, contextHasMore: false, contextLoadingMore: false, mediaUploads: new Map(), mediaSends: new Map(), mediaDrag: false, windowInteraction: false, imageCheckBusy: false, pollTimer: null, toastTimer: null, librarySearchTimer: null, selectionDirty: false, personaDirty: false, adaptiveDirty: false, windowListSignature: '', usageData: null, usageDate: '', usageApiVersion: null, usageScope: '', usageDrafts: new Map(), usageFeedback: new Map() };
+  const state = { data: null, filter: 'all', search: '', librarySearch: '', libraryScope: '*', selected: new Set(), serverSelected: new Set(), groupReplies: new Map(), groupCooldown: false, groupCooldownBusy: false, autoOpenPackets: false, packetBusy: false, codexFallback: false, codexFallbackBusy: false, kinds: {}, library: [], ragCatalog: readRagCatalog(), ragVisible: [], repositories: parseRepositories(null), repositoriesLoading: false, context: [], contextScope: '', contextSearch: '', contextRequestId: 0, contextSearchTimer: null, contextLoadedAt: 0, contextHasMore: false, contextLoadingMore: false, mediaUploads: new Map(), mediaSends: new Map(), mediaDrag: false, windowInteraction: false, imageCheckBusy: false, pollTimer: null, toastTimer: null, librarySearchTimer: null, selectionDirty: false, personaDirty: false, adaptiveDirty: false, windowListSignature: '', usageData: null, usageDate: '', usageApiVersion: null, usageScope: '', usageDrafts: new Map(), usageFeedback: new Map() };
 
   function installIcons(root = document) {
     $$('[data-icon]', root).forEach(node => {
@@ -264,6 +264,8 @@
       provider_refusal: '接口明确拒绝', local_error: '本机处理失败', output_limit: '输出达到上限',
       incomplete: '结果不完整', empty_reply: '未返回文字', provider_error: '接口出错', tool_call_limit: '本轮工具次数用尽',
       billing_required: '接口余额不足', permission_denied: '接口权限不足', quota_rate: '接口限流',
+      codex_unavailable: 'Codex CLI 不可用', codex_timeout: 'Codex CLI 超时', codex_limit: 'Codex 用量达到上限',
+      codex_auth: 'Codex CLI 登录不可用', codex_output: 'Codex 输出未完成',
       stale: '任务已结束', timeout: '接口超时', network: '连接失败', tls: 'TLS 连接异常',
       recovering: '等待模型重连', window_limit: '已达本窗限额' };
     return labels[value] || String(value || '').slice(0, 32);
@@ -586,6 +588,7 @@
     if (Number(turn.groupBatchSize) > 1) pieces.push('<span>合并判定 <b>' + metric(turn.groupBatchSize) + ' 条消息</b></span>');
     if (turn.contextHits !== undefined && turn.contextHits !== null) pieces.push(`<span>上下文命中 <b>${metric(turn.contextHits)}</b></span>`);
     if (turn.providerStatus) pieces.push(`<span>模型状态 <b>${esc(providerLabel(turn.providerStatus))}</b></span>`);
+    if (turn.modelRoute === 'codex' || turn.routeModel === 'Codex CLI') pieces.push('<span class="turn-summary-codex">Codex CLI 接管</span>');
     if (turn.transferStatus) pieces.push(`<span>代回群聊 <b>${esc(String(turn.transferStatus).slice(0, 42))}</b></span>`);
     if (validation) pieces.push(`<span>校验 <b>${esc(validation.slice(0, 24))}</b></span>`);
     if (delivery === 'markdown') pieces.push('<span class="turn-summary-delivery">Markdown 文件</span>');
@@ -693,6 +696,46 @@
     node.textContent = mode === 'main' ? `固定 ${main}` : `自动 · 轻量 ${fast} · 复杂 ${main}`;
   }
 
+  function renderCodexFallback(data) {
+    const control = $('#codexFallbackControl');
+    const input = $('#codexFallbackToggle');
+    const copy = $('#codexFallbackCopy');
+    const status = $('#codexFallbackStatus');
+    if (!control || !input || !copy || !status) return;
+    const installed = data?.codexInstalled === true;
+    const enabled = state.codexFallback === true;
+    input.checked = enabled;
+    input.disabled = state.codexFallbackBusy || (!installed && !enabled);
+    control.dataset.enabled = String(enabled);
+    control.dataset.installed = String(installed);
+    copy.textContent = installed
+      ? 'Grok 余额或权限不足时，允许本机 Codex CLI 接管本轮。对话、知识和参考图会发给 OpenAI，使用 Codex 账号额度；图片生成仍走 OpenLux。'
+      : '未找到 Codex CLI。安装或登录不会由此开关代办。';
+    status.textContent = state.codexFallbackBusy ? '保存中…' : !installed ? '未安装' : enabled ? '已开启接管' : '仅用 Grok';
+    control.setAttribute('aria-label', installed ? 'Codex CLI 备用接管' : '未找到 Codex CLI');
+  }
+
+  async function saveCodexFallback(input) {
+    if (!input || state.codexFallbackBusy || (state.data?.codexInstalled !== true && input.checked)) return;
+    const previous = state.codexFallback === true;
+    state.codexFallback = input.checked === true;
+    state.codexFallbackBusy = true;
+    renderCodexFallback(state.data);
+    try {
+      const result = await post('codex-fallback', { enabled: state.codexFallback });
+      if (!result || result.ok !== true || typeof result.codexFallback !== 'boolean') throw new Error('返回状态无效');
+      state.codexFallback = result.codexFallback;
+      showToast(state.codexFallback ? 'Codex CLI 备用接管已开启' : 'Codex CLI 备用接管已关闭');
+      await loadState();
+    } catch (error) {
+      state.codexFallback = previous;
+      showToast(`Codex CLI 开关保存失败：${error.message}`, true);
+    } finally {
+      state.codexFallbackBusy = false;
+      renderCodexFallback(state.data);
+    }
+  }
+
   function localDay(offset = 0) {
     const date = new Date();
     date.setHours(12, 0, 0, 0);
@@ -737,6 +780,15 @@
   function usageProviderStats(item, name) {
     const calls = item.calls || 0;
     const notes = [];
+    if (name === 'codex') {
+      const tokens = usageMetric(item, 'tokens', 'unknownTokens');
+      const turns = item.turns ? ` · ${usageNumber(item.turns)} 轮` : '';
+      const pending = item.pending ? ` · 在途 ${usageNumber(item.pending)}` : '';
+      return `<div class="usage-provider usage-provider-codex" data-provider="codex">
+        <div class="usage-provider-head"><strong>Codex CLI</strong><span>${usageNumber(calls)} 次请求${turns}${pending}</span></div>
+        <div class="usage-stat-grid usage-stat-grid-codex"><div><span>Token</span><b>${tokens}</b></div></div>
+      </div>`;
+    }
     if (item.unknownTokens) notes.push(`${usageNumber(item.unknownTokens)} 次未返回 Token`);
     if (item.unknownCost) notes.push(`${usageNumber(item.unknownCost)} 次未返回金额`);
     if (item.estimatedCalls) notes.push(`含 ${usageNumber(item.estimatedCalls)} 次估算，共 ${usageUsd(item.estimatedUsd)}`);
@@ -797,8 +849,9 @@
   }
 
   function usageWindowStats(w) {
+    const codex = w.codex && (w.codex.calls || w.codex.tokens || w.codex.pending) ? usageProviderStats(w.codex, 'codex') : '';
     return `<div class="usage-window-head"><div><span class="panel-kicker">${esc(kindLabel(w.kind))}</span><h3>${esc(w.title)}</h3></div><span class="usage-window-id">${w.selected ? '已选中' : '未选中'}</span></div>
-      <div class="usage-provider-grid">${usageProviderStats(w.grok, 'grok')}${usageProviderStats(w.openlux, 'openlux')}</div>
+      <div class="usage-provider-grid">${usageProviderStats(w.grok, 'grok')}${usageProviderStats(w.openlux, 'openlux')}${codex}</div>
       ${usageLimitSummary(w)}`;
   }
 
@@ -810,7 +863,9 @@
     $('#usageDayLabel').textContent = data.date === today ? '今天 · ' + usageDayLabel(today) : usageDayLabel(data.date);
     $('#usageNextDay').disabled = $('#usageTodayButton').disabled = data.date >= today;
     $('#usageStartedOn').textContent = data.startedOn ? '分窗统计始于 ' + data.startedOn : '';
-    $('#usageTotals').innerHTML = usageProviderStats(data.totals.grok, 'grok') + usageProviderStats(data.totals.openlux, 'openlux');
+    const codexTotals = data.totals.codex && (data.totals.codex.calls || data.totals.codex.tokens || data.totals.codex.pending)
+      ? usageProviderStats(data.totals.codex, 'codex') : '';
+    $('#usageTotals').innerHTML = usageProviderStats(data.totals.grok, 'grok') + usageProviderStats(data.totals.openlux, 'openlux') + codexTotals;
     const windows = data.windows || [];
     $('#usageBreakdown').innerHTML = windows.map(w => usageBreakdownRow(w)).join('');
     const old = data.unattributed || {};
@@ -944,6 +999,10 @@
       state.autoOpenPackets = next.autoOpenPackets;
       renderPacketControl();
     }
+    if (!state.codexFallbackBusy && typeof next.codexFallback === 'boolean' && (!previous || state.codexFallback !== next.codexFallback)) {
+      state.codexFallback = next.codexFallback;
+    }
+    renderCodexFallback(next);
     syncUsageVersion(next, previous, scopesChanged);
     if (!state.selectionDirty) state.groupReplies = new Map((next.windows || []).filter(w => w.groupConsent).map(w => [w.id, w.selected && !w.readOnly]));
     if (changedLibrary && $('#view-library').classList.contains('is-visible')) loadLibrary();
@@ -1244,9 +1303,11 @@
     if (turn.contextSaved !== undefined && turn.contextSaved !== null) fields.push(['原文已记录', turn.contextSaved === true ? '是' : '否']);
     if (turn.draftRecovered === true) fields.push(['草稿状态', '已认回本轮原稿']);
     if (turn.providerStatus) fields.push(['模型状态', providerLabel(turn.providerStatus)]);
-    if (turn.modelRoute) fields.push(['模型路由', ({fast:'轻量文字',main:'主模型',vision:'视觉理解',skill:'专业创作'})[turn.modelRoute] || '主模型']);
+    if (turn.modelRoute) fields.push(['模型路由', ({fast:'轻量文字',main:'主模型',vision:'视觉理解',skill:'专业创作',codex:'Codex CLI 接管'})[turn.modelRoute] || '主模型']);
     if (turn.routeModel) fields.push(['实际模型', textField(turn.routeModel, '未提供', 40)]);
-    if (turn.routeFallback === true) fields.push(['路由回退', '已回到主模型']);
+    if (turn.codexTokens !== undefined && turn.codexTokens !== null) fields.push(['Codex tokens', metric(turn.codexTokens)]);
+    if (turn.codexMs !== undefined && turn.codexMs !== null) fields.push(['Codex 耗时', metric(turn.codexMs) + ' ms']);
+    if (turn.routeFallback === true) fields.push(['路由回退', turn.modelRoute === 'codex' ? 'Grok 失败 · 已由 Codex CLI 接管' : '已回到主模型']);
     if (turn.contextMode === 'speaker') fields.push(['群聊上下文', turn.quotedWork ? '本群引用稿件' : turn.quotedText ? '当前发言人和引用' : '当前发言人']);
     if (turn.quotedWork) fields.push(['稿件来源', '本窗口已确认的 MD 文件']);
     if (turn.repeatedDraft) fields.push(['重复拟答', '主模型已复核']);
@@ -2051,6 +2112,7 @@
     });
     $('#groupCooldownToggle')?.addEventListener('change', event => saveGroupCooldown(event.currentTarget));
     $('#autoOpenPacketsToggle')?.addEventListener('change', event => saveAutoOpenPackets(event.currentTarget));
+    $('#codexFallbackToggle')?.addEventListener('change', event => saveCodexFallback(event.currentTarget));
     $('#applyBtn').addEventListener('click', applySelection); $('#pauseBtn').addEventListener('click', togglePause); $('#personaSave').addEventListener('click', savePersona);
     $('#imageServiceLine').addEventListener('click', checkImageService);
     $('#portraitInput')?.addEventListener('change', event => { const file = event.target.files?.[0]; event.target.value = ''; uploadPortrait(file); });

@@ -160,6 +160,7 @@ class UsageLedger:
         self.clock = clock
         self.settings = self.live / "studio-usage-settings.json"
         self.paths = {p: self.live / (p + "-api-usage.jsonl") for p in SERVICES}
+        self.paths["codex"] = self.live / "codex-cli-usage.jsonl"
         self.lock = threading.RLock()
         self.grok_locks = defaultdict(threading.Lock)
         self.daily = defaultdict(Counter)
@@ -297,7 +298,8 @@ class UsageLedger:
         limits = self.windows.get(scope, {}).get("limits", DEFAULTS)
         grok = self.daily.get((self.today, scope, "grok"), Counter())
         lux = self.daily.get((self.today, scope, "openlux"), Counter())
-        chat = self.recent.get((scope, "grok"), ())
+        chat = (*self.recent.get((scope, "grok"), ()),
+                *self.recent.get((scope, "codex"), ()))
         pics = self.recent.get((scope, "openlux"), ())
         costs = grok["ticks"] + lux["ticks"]
         reserved = self.reserved[self.today, scope]
@@ -340,13 +342,15 @@ class UsageLedger:
                 except OSError:
                     self.windows[scope] = info
                     self.warning = "窗口名称暂未保存"
-            first = provider == "grok" and not getattr(job, "usage_started", False)
+            first = provider in ("grok", "codex") and not getattr(job, "usage_started", False)
             images = int(provider == "openlux")
             limits = self.windows.get(scope, {}).get("limits", DEFAULTS)
             if scope and any(limits.values()):
                 _, reasons = self._quota(scope, now)
-                checks = ["both", provider]
-                if first:
+                checks = ["both"]
+                if provider in SERVICES:
+                    checks.append(provider)
+                if first and provider in ("grok", "codex"):
                     checks.append("chat")
                 if images:
                     checks.extend(("images", "pics"))
@@ -409,6 +413,10 @@ class UsageLedger:
                     counts = self.daily.get((day, scope, provider), Counter())
                     totals[provider].update(counts)
                     out[provider] = _summary(counts)
+                codex = self.daily.get((day, scope, "codex"), Counter())
+                if codex.get("calls", 0):
+                    totals.setdefault("codex", Counter()).update(codex)
+                    out["codex"] = _summary(codex)
                 return out
             unattributed = breakdown("")
             rows = []
@@ -417,5 +425,5 @@ class UsageLedger:
                 rows.append(dict(id=scope, title=w["title"], kind=w["kind"], selected=w["selected"],
                                  **breakdown(scope), limits=dict(limits), quota=self._quota(scope, now)[0]))
             return dict(date=day, today=self.today, startedOn=self.started, version=self.version,
-                        windows=rows, totals={p: _summary(totals[p]) for p in SERVICES},
+                        windows=rows, totals={p: _summary(totals[p]) for p in totals},
                         unattributed=unattributed, warning=self.warning)

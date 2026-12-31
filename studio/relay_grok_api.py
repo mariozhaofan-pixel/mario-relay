@@ -70,6 +70,30 @@ def credential():
         return os.environ["XAI_API_KEY"].strip()
     try:return win32crypt.CryptUnprotectData(SECRET_PATH.read_bytes(),None,None,None,0)[1].decode("ascii")
     except Exception:raise GrokFailure("credential_unavailable")
+FALLBACK_CODES = frozenset(("billing_required", "permission_denied"))
+
+
+def _forbidden(response):
+    # Grok also uses HTTP 403 for exhausted team credits and spending caps.
+    try:
+        error = response.json()
+    except (ValueError, AttributeError):
+        return "permission_denied"
+    if isinstance(error, dict):
+        info = error.get("error")
+        if not isinstance(info, dict):
+            info = {"message":info}
+        detail = " ".join(str(v or "") for v in
+                          (info.get("message"),info.get("code"),error.get("message"),error.get("code"))).lower()
+        if any(reason in detail for reason in ("used all available credits", "monthly spending limit",
+                "insufficient_credits", "insufficient credits", "credit balance is too low", "out of credits",
+                "doesn't have any credits", "billing_hard_limit_reached")):
+            return "billing_required"
+        if any(reason in detail for reason in ("content_filter", "content_policy_violation")):
+            return "provider_refusal"
+    return "permission_denied"
+
+
 def request(session,method,endpoint,*,data=None,timeout=20):
     if not re.fullmatch(r"/v1/(?:models|responses|images/(?:generations|edits))",endpoint):raise GrokFailure("invalid_api_route")
     key=credential()
@@ -80,7 +104,7 @@ def request(session,method,endpoint,*,data=None,timeout=20):
     except requests.RequestException:raise GrokFailure("network")
     finally:del key
     if r.status_code==401:raise GrokFailure("auth")
-    if r.status_code==403:raise GrokFailure("permission_denied")
+    if r.status_code==403:raise GrokFailure(_forbidden(r))
     if r.status_code==429:raise GrokFailure("quota_rate")
     if r.status_code==402:raise GrokFailure("billing_required")
     if r.status_code!=200:raise GrokFailure("http_"+str(r.status_code))
@@ -220,6 +244,50 @@ class GrokAPI:
         self.active=active;self.config_path=config_path;self.config=load_config(config_path)
         self.session=session if session is not None else requests.Session()
         self.last_ms=None;self.last_usage={};self.last_zdr=None
+        self.codex_enabled=None
+        self.codex_reason=""
+        self.on_denied=None
+
+    def _response(self,body,kind,timeout,fast,on_context):
+        if not self.codex_reason:
+            model=body["model"]
+            try:
+                started=time.perf_counter()
+                with _usage_charge("grok",model,kind) as charge:
+                    res=request(self.session,"POST","/v1/responses",data=body,
+                                timeout=min(timeout,8) if fast else timeout)
+                    elapsed=round((time.perf_counter()-started)*1000)
+                    _finish_usage(charge,kind,model,elapsed,res.get("usage") or {})
+                return res
+            except GrokFailure as exc:
+                if (str(exc) not in FALLBACK_CODES or not self.codex_enabled
+                        or not self.codex_enabled() or not self.active()):
+                    raise
+                self.codex_reason=str(exc)
+                if self.on_denied:
+                    self.on_denied(self.codex_reason)
+        # Keep this turn's tool outputs, including results already collected by Grok.
+        # The CLI can only propose the next action. Studio still executes it once.
+        import studio_codex
+        def live():
+            return self.active() and self.codex_enabled()
+        if not live():
+            raise GrokFailure("stale")
+        if on_context:
+            on_context(dict(modelRoute="codex",routeModel="Codex CLI",model="Codex CLI",
+                            routeFallback=True,routeFallbackReason=self.codex_reason))
+        started=time.perf_counter()
+        with _usage_charge("codex","Codex CLI",kind) as charge:
+            res=studio_codex.infer(body,live,timeout=max(40,timeout))
+            elapsed=round((time.perf_counter()-started)*1000)
+            counts=res.get("usage") or {}
+            charge.finish(counts,ms=elapsed)
+        if not live():
+            raise GrokFailure("stale")
+        if on_context:
+            on_context(dict(codexMs=elapsed,codexTokens=counts.get("total_tokens",0)))
+        return res
+
     def call(self,system,data,schema,*,timeout=20,image=None,skill_text=None,project_text=None,cache_key=None,tools=None,tool_handler=None,on_context=None,route=None,writing=False):
         if not self.active():raise GrokFailure("stale")
         self.config=load_config(self.config_path)
@@ -283,22 +351,20 @@ class GrokAPI:
             started=time.perf_counter()
             try:
                 try:
-                    with _usage_charge("grok",selected_model,"vision" if image is not None else "text") as charge:
-                        res=request(self.session,"POST","/v1/responses",data=body,
-                                    timeout=min(timeout,8) if first_fast_text else timeout)
-                        elapsed=round((time.perf_counter()-started)*1000)
-                        _finish_usage(charge,"vision" if image is not None else "text",
-                                      selected_model,elapsed,res.get("usage") or {})
+                    res=self._response(body,"vision" if image is not None else "text",
+                                       timeout,first_fast_text,on_context)
                 finally:
                     elapsed=round((time.perf_counter()-started)*1000)
                     total_ms+=elapsed
                     if on_context:
                         on_context(dict(modelMs=elapsed))
                 self.last_zdr=res.get("_relay_zdr")
-                self.last_model=str(res.get("model") or selected_model)
-                usage={k:v for k,v in res.get("usage",{}).items()
+                if not self.codex_reason:
+                    self.last_model=str(res.get("model") or selected_model)
+                metered={} if self.codex_reason else res.get("usage",{})
+                usage={k:v for k,v in metered.items()
                        if k in ("input_tokens","output_tokens","total_tokens","cost_in_usd_ticks") and type(v) is int}
-                details=res.get("usage",{}).get("input_tokens_details") or {}
+                details=metered.get("input_tokens_details") or {}
                 if type(details.get("cached_tokens")) is int:
                     usage["cached_tokens"]=details["cached_tokens"]
                 for key,value in usage.items():
@@ -314,7 +380,7 @@ class GrokAPI:
                         raise GrokFailure("schema")
                     return out
             except GrokFailure as exc:
-                if not first_fast_text or str(exc) not in fallback_errors or not self.active():
+                if self.codex_reason or not first_fast_text or str(exc) not in fallback_errors or not self.active():
                     raise
                 fallback_used=True
                 selected_model=main_model

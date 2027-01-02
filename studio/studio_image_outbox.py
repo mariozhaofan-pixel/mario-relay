@@ -45,7 +45,7 @@ def _directed_key(hwnd, pid, guard, key, error_type=ImageOutboxError, *, ctrl=Tr
         key = str(key).upper()
         scan, virtual = {
             "A": (0x1E, ord("A")), "C": (0x2E, ord("C")),
-            "V": (0x2F, ord("V")), "RIGHT": (0x4D, 0x27),
+            "INSERT": (0x52, win32con.VK_INSERT), "RIGHT": (0x4D, 0x27),
             "END": (0x4F, 0x23), "DELETE": (0x53, 0x2E), "BACKSPACE": (0x0E, 0x08),
         }[key]
     except (KeyError, TypeError, ValueError):
@@ -61,60 +61,27 @@ def _directed_key(hwnd, pid, guard, key, error_type=ImageOutboxError, *, ctrl=Tr
             raise error_type("窗口或剪贴板已变化")
         if any(state[k]&128 for k in (16,17,18,91,92,160,161,162,163,164,165)):
             raise error_type("检测到人工操作")
-        if ctrl:
+        modifier=(16,160) if key=="INSERT" else (17,162) if ctrl else None
+        if modifier:
             keys=_keyboard(*state)
-            keys[17]=keys[162]=128
+            keys[modifier[0]]=keys[modifier[1]]=128
             if not _user.SetKeyboardState(keys):
                 raise error_type("无法核对定向输入")
         try:
-            flags=((scan << 16) | 1) | (0x01000000 if key in ("RIGHT","END","DELETE") else 0)
+            flags=((scan << 16) | 1) | (0x01000000 if key in ("INSERT","RIGHT","END","DELETE") else 0)
             dispatch(hwnd,win32con.WM_KEYDOWN,virtual,flags)
             dispatch(hwnd,win32con.WM_KEYUP,virtual,0xC0000000 | flags)
         finally:
-            if ctrl and not _user.SetKeyboardState(state):
+            if modifier and not _user.SetKeyboardState(state):
                 raise error_type("定向输入状态未恢复")
     finally:
         if not _user.AttachThreadInput(own,tid,False):
             raise error_type("编辑器状态未恢复")
 
 
-def _paste_action(hwnd,pid,guard):
-    """Compatibility entry point for the image outbox's Ctrl+V action."""
-    return _directed_key(hwnd,pid,guard,"V",ImageOutboxError)
-
-
-def _recover_literal_v(writer, before, tick, guard, owned):
-    """Remove one accidental Ctrl+V literal only from a proven empty editor.
-
-    Some Weixin builds can commit the ``V`` key while the clipboard lease is
-    still valid.  The native editor is read twice and the exact single-letter
-    value is replaced only while the target, user-input tick and clipboard
-    lease remain unchanged.  Any other value is left untouched.
-    """
-    if before != "" or not guard() or not owned():
-        return False
-    import studio_fields as fields
-
-    observed = fields.editor(writer.target)
-    if observed not in ("v", "V"):
-        return False
-    if fields.editor(writer.target) != observed:
-        return False
-    if not guard() or not owned() or win32api.GetLastInputInfo() != tick:
-        raise ImageOutboxError("图片输入时窗口或剪贴板已变化")
-    if getattr(writer,"active_at_start",True):
-        if not fields.replace_editor(writer.target, observed, ""):
-            raise ImageOutboxError("误输入清理未确认，保留草稿")
-    else:
-        # SetValue can activate a background Weixin window.
-        _directed_key(writer.h,writer.target.pid,lambda: guard() and owned() and
-                      win32api.GetLastInputInfo()==tick,"BACKSPACE",ctrl=False)
-    time.sleep(.08)
-    if not guard() or not owned() or win32api.GetLastInputInfo() != tick:
-        raise ImageOutboxError("图片输入时窗口或剪贴板已变化")
-    if fields.editor(writer.target) != "":
-        raise ImageOutboxError("误输入清理未确认，保留草稿")
-    return True
+def _paste_action(hwnd,pid,guard,error_type=ImageOutboxError):
+    """Use Qt's non-printing Shift+Insert shortcut for attachment transfers."""
+    return _directed_key(hwnd,pid,guard,"INSERT",error_type,ctrl=False)
 
 
 def _paste(writer,data):
@@ -126,7 +93,6 @@ def _paste(writer,data):
                 and _owned_hwnd(writer.target,writer))
     if not guard() or not send.idle():
         raise ImageOutboxError("等待输入框空闲")
-    # With no native value, keep the two WGC empty checks and skip literal recovery.
     before_editor = fields.editor(writer.target)
     if before_editor:
         raise ImageOutboxError("保留现有草稿")
@@ -153,9 +119,6 @@ def _paste(writer,data):
             time.sleep(.42)
             if not owned():
                 raise ImageOutboxError("图片输入时窗口或剪贴板已变化")
-            if _recover_literal_v(writer,before_editor,tick,guard,owned):
-                writer.image_paste_attempted=False
-                raise ImageOutboxError("已清除误输入，重新核对图片")
     except ClipboardLeaseError as exc:
         if str(exc)=="clipboard_restore_failed":
             raise ImageOutboxError("原剪贴板未恢复，请检查剪贴板") from exc

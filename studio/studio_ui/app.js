@@ -25,6 +25,20 @@
   const esc = value => String(value ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[c]);
   const clampText = (value, max = 2000) => String(value ?? '').slice(0, max);
 
+  // Keep the send evidence explicit.  "clipboard" remains readable for old
+  // receipts, while new/unknown values must never be presented as clipboard
+  // input by default.
+  const editorSourceLabels = Object.freeze({
+    directed: '定向逐字输入 · 原生全文核对',
+    native: '微信原生字段 · 全文核对',
+    visual: '定向逐字输入 · 双帧全文核对',
+    clipboard: '剪贴板输入（历史记录）'
+  });
+  function editorSourceLabel(value) {
+    const key = String(value ?? '').trim().toLowerCase();
+    return editorSourceLabels[key] || '输入方式未标明';
+  }
+
   function readRagCatalog() {
     const node = $('#ragCatalog');
     if (!node) return { available: false, cards: [], status: 'missing' };
@@ -596,7 +610,7 @@
     if (Number.isFinite(actionCount)) pieces.push(`<span>发送点击 <b>${metric(actionCount)}</b></span>`);
     if (Number.isFinite(fileEchoes) && fileEchoes >= 0) pieces.push(`<span>文件回显帧 <b>${metric(fileEchoes)}</b></span>`);
     if (Number.isFinite(copies) && copies > 0) pieces.push(`<span>全文核对 <b>${metric(copies)}</b></span>`);
-    if (turn.editorSource) pieces.push(`<span>输入方式 <b>${turn.editorSource === 'directed' ? '定向输入与字段核对' : turn.editorSource === 'native' ? '微信原生字段' : '剪贴板'}</b></span>`);
+    if (turn.editorSource) pieces.push(`<span>输入方式 <b>${esc(editorSourceLabel(turn.editorSource))}</b></span>`);
     if (draft) pieces.push('<span class="turn-summary-draft">可复制成稿</span>');
     if (image) pieces.push(image.summary);
     const latency = latencyInfo(turn);
@@ -1294,7 +1308,7 @@
     const toolNames = Array.isArray(turn.toolNames) ? turn.toolNames.map(value => String(value || '').trim()).filter(Boolean).slice(0, 8) : [];
     if (toolNames.length) fields.push(['本轮工具', textField(toolNames.map(toolLabel).join(' · '), '无', 180)]);
     if (turn.toolSteps !== undefined && turn.toolSteps !== null) fields.push(['工具步骤', metric(turn.toolSteps)]);
-    if (turn.editorSource) fields.push(['输入方式', turn.editorSource === 'directed' ? '定向输入与字段核对' : turn.editorSource === 'native' ? '微信原生字段' : '剪贴板']);
+    if (turn.editorSource) fields.push(['输入方式', editorSourceLabel(turn.editorSource)]);
     if (turn.emptyWrites) fields.push(['输入未落字', metric(turn.emptyWrites) + ' 次']);
     if (turn.textEchoSource) fields.push(['文字回显', textField(turn.textEchoSource)]);
     if (turn.contextHits !== undefined && turn.contextHits !== null) fields.push(['上下文命中', metric(turn.contextHits)]);

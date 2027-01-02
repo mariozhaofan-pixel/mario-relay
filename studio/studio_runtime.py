@@ -12,7 +12,6 @@ import threading
 import time
 import uuid
 
-import win32clipboard
 import win32gui
 import studio_capture as capture
 import studio_draft_journal as journal
@@ -216,7 +215,7 @@ class GroupJob:
     request_native_id: str | None = field(default=None,repr=False)
     combined_input: bool = False
     waiting_source_seq: int | None = None
-    waiting_input: tuple | None = field(default=None,repr=False)
+    waiting_native: bool = False
     held_reply: str | None = field(default=None,repr=False)
     reminder: WaitingPhoto | None = field(default=None,repr=False)
     staged_image: bool = False
@@ -1285,6 +1284,9 @@ class Runtime:
                 continue
             if now<job.retry_at and (job.waiting_source_seq is None or job.waiting_source_seq==c.seq):
                 continue
+            if job.waiting_native and not in_foreground(c.target):
+                job.retry_at=now+1.5
+                continue
             # A slower aside must not surface after we answered a newer question.
             if (c.kind=="group" and job.chat_at is not None and job.conversation
                     and job.recognized_at<c.group_answered_through and not job.turn.get("toolSteps")):
@@ -1297,11 +1299,7 @@ class Runtime:
                 continue
             if self.group_cooldown and c.kind=="group" and now<c.group_reply_after and job.conversation:
                 continue
-            if job.waiting_input is not None and job.turn.get("clipboardWaits",0)>1:
-                if job.waiting_input==(win32gui.GetForegroundWindow(),win32clipboard.GetClipboardSequenceNumber()):
-                    job.retry_at=now+1.5
-                    continue
-            if (job.waiting_source_seq is not None or job.waiting_input is not None) and job.request_native_id:
+            if (job.waiting_source_seq is not None or job.waiting_native) and job.request_native_id:
                 index=send._request_index(c.rows,job.request,queued=True)
                 if index is None or c.native_ids.get(c.rows[index][2])!=job.request_native_id:
                     continue
@@ -2786,7 +2784,6 @@ class Runtime:
                 peer=next((p for p in self.channels.values() if p is not c and p.target.hwnd==foreground
                            and not p.read_only and p.baseline and not p.stop.is_set() and not p.writing
                            and p.header_missing_at is None and p.target.pid==c.target.pid),None)
-            ready=window_ready(c.target,peer.target if peer else None) if directed else in_foreground(c.target)
             picture=isinstance(text,media.ImageDraft)
             turn=job.turn if job else c.turn
             markdown=not picture and turn.get("delivery")=="markdown" and (not direct or direct[0].startswith("markdown-"))
@@ -2800,8 +2797,10 @@ class Runtime:
                     turn.update(phase="已合并重复回复",repeatedBody=True)
                     self.status(c,"已合并重复回复")
                     return
-            from studio_text_outbox import needs_paste
-            document=not (picture or markdown) and (needs_paste(text) or c.kind=="group")
+            from studio_text_outbox import needs_full_check, needs_native_editor
+            direct_text=not (picture or markdown)
+            ready=window_ready(c.target,peer.target if peer else None,direct_text=direct_text) if directed else in_foreground(c.target)
+            document=not (picture or markdown) and (needs_full_check(text) or c.kind=="group")
             if not ready or not send.idle(background=directed and not picture and not markdown and peer is None and not in_foreground(c.target)):
                 self.status(c,"等待窗口空闲" if directed else "等待前台空闲",False)
                 return
@@ -2830,10 +2829,10 @@ class Runtime:
             c.staged_job=None
             try:
                 if job and job.ticket and (picture or (job.feedback is not None and not continuation)
-                        or job.waiting_source_seq is not None or job.waiting_input is not None):
+                        or job.waiting_source_seq is not None or job.waiting_native):
                     ticket,prefix,tick=job.ticket,0,None
-                    job.waiting_input=None
                     job.waiting_source_seq=None
+                    job.waiting_native=False
                 elif continuation:
                     ticket,prefix,tick,_=continuation
                 elif job and job.held_reply:
@@ -2898,6 +2897,7 @@ class Runtime:
         try:
             desktop=self.transport(c.target,valid,self.ocr())
             if isinstance(desktop,WindowWriter):
+                desktop.direct_text=direct_text
                 desktop.frame_source=c.frame_source
                 desktop.peer_source=peer.frame_source if peer else None
             if job and job.proactive and not picture:
@@ -2919,6 +2919,9 @@ class Runtime:
                                 if (other.speaker!=job.speaker or not isinstance(reply,str)
                                         or other.turn.get("delivery")=="markdown" or self.clock()>=expires
                                         or not self.queued_source(c,other)):
+                                    continue
+                                if (needs_native_editor(reply) and (not getattr(desktop,"active_at_start",False)
+                                        or getattr(desktop,"editor_source",None)=="visual")):
                                     continue
                                 if len(value)+sum(map(len,parts))+len(reply)>460:
                                     break
@@ -2983,7 +2986,9 @@ class Runtime:
                 desktop.after_viewer=bool(turn.get("visionSource")=="微信查看器 · RWTemp" or
                                           (job and job.reminder and job.reminder.reference))
                 if isinstance(desktop,WindowWriter) and isinstance(c.target,capture.Target):
-                    desktop.remember_text=lambda value:journal.remember(self.receipts.path,desktop.target,ticket,value)
+                    desktop.remember_text=lambda value:journal.remember(
+                        self.receipts.path,desktop.target,ticket,value,
+                        verified_empty=getattr(desktop,"verified_empty",False))
                     if resume_own:
                         record=journal.lookup(self.receipts.path,desktop.target)
                         if record and record[:2]==(ticket,"QUEUED") and record[2] and text.startswith(record[2]):
@@ -3036,8 +3041,7 @@ class Runtime:
                     c.stats["file_echoes"]+=turn["fileEchoes"]
                     if (not armed and phase=="HELD" and not c.stop.is_set() and self.clock()<deadline
                             and c.seq==seq and not c.ready and not getattr(desktop,"click_count",0)
-                            and label in ("保留另一窗口的草稿","等待窗口恢复空闲","检测到人工操作","前台变化，已中止输入",
-                                          "已清除误输入，重新核对文件")):
+                            and label in ("保留另一窗口的草稿","等待窗口恢复空闲","检测到人工操作","前台变化，已中止输入")):
                         pasted=bool(staged or getattr(desktop,"markdown_paste_attempted",False))
                         c.ready=(seq,rows,text,deadline,ticket,0,None,pasted)
                         c.staged_job=job
@@ -3087,22 +3091,19 @@ class Runtime:
                         and (c.seq==seq or self.retained_group_text(c,job,c.rows,text))
                         and self.clock()<deadline and not c.ready
                         and hasattr(desktop,"continuation")):
-                    own=bool(getattr(desktop,"persisted_text",False) and desktop.owned_text
+                    own=bool(not getattr(desktop,"recheck_chars",0)
+                             and getattr(desktop,"persisted_text",False) and desktop.owned_text
                              and text.startswith(desktop.owned_text) and not desktop.input_pending)
                     retry=(0,None) if own else desktop.continuation(text)
-                    if retry and not own and not retry[0] and getattr(desktop,"clipboard_blocked",False):
-                        # The lease failed before paste. Keep the answer and its unarmed ticket.
-                        turn["clipboardWaits"]=turn.get("clipboardWaits",0)+1
-                        if job and job.result and job.route_seq is None and not direct:
+                    if retry is not None:
+                        if (job and job.result and getattr(desktop,"waiting_native",False)
+                                and not own and not desktop.sent_units and not job.held_reply):
                             job.ticket=ticket
-                            job.waiting_input=(win32gui.GetForegroundWindow(),win32clipboard.GetClipboardSequenceNumber())
+                            job.waiting_native=True
                             job.retry_at=self.clock()+1.5
                             c.group_jobs[job]=job
-                            self.status(c,"已保留拟答，等待原窗口可写")
+                            self.status(c,label)
                             return
-                        if turn["clipboardWaits"]>1:
-                            retry=None
-                    if retry is not None:
                         mismatch=(label=="对话已变化" and job and c.kind=="group" and not own
                                   and not retry[0] and not job.proactive and job.result
                                   and not getattr(desktop,"typed",False))
@@ -3133,6 +3134,8 @@ class Runtime:
                         c.stats["rechecks"]+=1
                         if c.header_missing_at is not None:
                             self.status(c,"等待原窗口标题恢复")
+                        elif getattr(desktop,"waiting_native",False):
+                            self.status(c,label)
                         elif empty_write:
                             self.status(c,"微信输入框仍为空，正在重新定位")
                         elif retry[0] or own:

@@ -24,7 +24,14 @@ while($null -ne ($operation=[Console]::ReadLine())){
     try {
         $window=$a::FromHandle([IntPtr]$HandleValue)
         $c=$window.Current
-        if($p.HasExited -or $c.ProcessId -ne $OwnerProcess -or $c.NativeWindowHandle -ne $HandleValue -or $c.ClassName -cne 'mmui::ChatSingleWindow'){exit 3}
+        if($p.HasExited -or $c.ProcessId -ne $OwnerProcess -or $c.NativeWindowHandle -ne $HandleValue){exit 3}
+        # A live Qt window can temporarily expose only its Win32 host.
+        # Keep this reader idle and re-query the same window on the next operation.
+        if($c.ClassName -ceq 'Qt51514QWindowIcon' -and $c.FrameworkId -ceq 'Win32'){
+            [Console]::WriteLine('[]')
+            continue
+        }
+        if($c.ClassName -cne 'mmui::ChatSingleWindow'){exit 3}
         if($operation -match '^packet-detail ([0-9]+)$'){
             $handle=[long]$Matches[1]
             $detail=$a::FromHandle([IntPtr]$handle)

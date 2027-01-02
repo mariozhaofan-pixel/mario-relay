@@ -34,11 +34,12 @@ def _open(path):
     return db
 
 
-def remember(path, target, ticket, text):
+def remember(path, target, ticket, text, *, verified_empty=False):
     """Remember or update a draft owned by the same queued receipt.
 
     The receipt and editor journal are checked in one transaction.  A draft
-    belonging to another ticket in the same scope is never overwritten.
+    belonging to another ticket can only be retired after two empty-editor
+    checks in the exact same window and a terminal unclicked receipt.
     """
     if not isinstance(ticket, str) or not ticket or not isinstance(text, str):
         return False
@@ -59,8 +60,19 @@ def remember(path, target, ticket, text):
             ).fetchone()
             identity = (hwnd, pid, born_high, born_low)
             if current is not None:
-                if current[0] != ticket or tuple(current[1:]) != identity:
+                if tuple(current[1:]) != identity:
                     return False
+                if current[0] != ticket:
+                    if not verified_empty:
+                        return False
+                    return db.execute(
+                        """UPDATE studio_editor_drafts SET ticket=?, text=?
+                           WHERE scope=? AND ticket=? AND EXISTS (
+                               SELECT 1 FROM studio_receipts
+                               WHERE scope=? AND ticket=? AND phase IN ('HELD','CANCELLED')
+                           )""",
+                        (ticket, text, scope, current[0], scope, current[0]),
+                    ).rowcount == 1
                 db.execute(
                     "UPDATE studio_editor_drafts SET text=? WHERE scope=? AND ticket=?",
                     (text, scope, ticket),

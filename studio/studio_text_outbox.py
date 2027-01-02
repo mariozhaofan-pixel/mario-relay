@@ -6,38 +6,38 @@ import time
 import studio_send as send
 import studio_fields as fields
 import win32api
-from studio_image_clipboard import ClipboardLeaseError, text_lease
-from studio_image_outbox import _directed_key, _owned_hwnd, _recover_literal_v
+from studio_image_outbox import _directed_key, _owned_hwnd
 
 
 _LONG_TEXT_CHARS = 48
-_PASTE_CONTROLS = frozenset("\r\n\t")
-# The preview loop below already waits and re-reads until the editor contains
-# the exact text.  Keep only a short Qt propagation window here so a fast
-# native paste does not pay a fixed delay before the first proof read.
-_PASTE_SETTLE = 0.12
+_TEXT_CONTROLS = frozenset("\r\n\t")
 
 
 class TextOutboxError(send.Hold):
-    """A text paste stopped before the send ticket was armed."""
+    """A text edit stopped before the send ticket was armed."""
 
 
 def _normalized(text):
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\u2028","\n").replace("\u2029","\n")
 
 
-def needs_paste(text: str) -> bool:
-    """Return whether direct WM_CHAR is unsuitable for this manuscript."""
+def needs_native_editor(text: str) -> bool:
+    """Qt 5 drops surrogate halves when they arrive as separate WM_CHAR messages."""
+    return any(ord(char)>0xFFFF for char in text)
+
+
+def needs_full_check(text: str) -> bool:
+    """Long, multiline or supplementary text uses the full-text echo reader."""
     if not isinstance(text, str) or not text:
         return False
     return ("\n" in _normalized(text) or "\t" in text or len(text) > _LONG_TEXT_CHARS
-            or any(ord(char) > 0xFFFF for char in text))
+            or needs_native_editor(text))
 
 
 def _validate(text):
     if (not isinstance(text, str) or not text.strip()
-            or any(ord(char) < 32 and char not in _PASTE_CONTROLS for char in text)):
-        raise TextOutboxError("当前文字不能安全粘贴")
+            or any(ord(char) < 32 and char not in _TEXT_CONTROLS for char in text)):
+        raise TextOutboxError("当前文字不能安全输入")
     return _normalized(text)
 
 
@@ -225,47 +225,48 @@ def _background_write(writer,original,value,tick):
         if fields.editor(target)!="":
             writer.can_wait=False
             raise TextOutboxError("输入框定位后出现草稿，保留草稿")
-    # Full native reads verify long single-line replies without a clipboard shortcut.
-    if misses<2 and not original and len(value)<=460 and not any(ord(ch)>0xffff or ch in _PASTE_CONTROLS for ch in value):
-        from studio_window_writer import dispatch
-        import win32con
-        try:
-            for unit in writer.m.unicode_input_units(value):
-                writer.verify()
-                writer.input_pending=True
-                dispatch(writer.h,win32con.WM_CHAR,unit,1)
-                writer.input_pending=False
-                writer.sent_units+=1
-        except send.Hold:
-            prefix=value.encode("utf-16-le")[:writer.sent_units*2].decode("utf-16-le","ignore")
-            if prefix and not writer.input_pending and fields.editor(target)==prefix:
-                _remember(writer,prefix)
-            elif not prefix and not writer.input_pending:
-                writer.can_wait=True
-            raise
-    else:
-        suffix=value[len(_normalized(original)):]
-        installed=False
-        try:
-            with text_lease(suffix,guard,target.pid) as lease:
-                installed=True
-                if original:
-                    _directed_key(writer.h,target.pid,lease.owned,"END",TextOutboxError)
-                if fields.editor(target)!=original or not lease.owned():
-                    raise TextOutboxError("追加前原稿已变化，保留草稿")
-                writer.input_pending=True
-                _directed_key(writer.h,target.pid,lease.owned,"V",TextOutboxError)
-                writer.input_pending=False
-                time.sleep(.4)
-                if not original and _recover_literal_v(writer,original,tick,guard,lease.owned):
-                    writer.can_wait=True
-                    raise TextOutboxError("已清除误输入，重新核对文字")
-        except ClipboardLeaseError as exc:
-            if not original and not installed and str(exc)!="clipboard_restore_failed":
-                writer.clipboard_blocked=True
-                writer.can_wait=True
-            raise TextOutboxError("剪贴板已变化，保留当前内容") from exc
+    prefix=_normalized(original)
+    if not value.startswith(prefix):
+        raise TextOutboxError("原稿与本轮内容不一致，保留草稿")
+    _type_suffix(writer,value,prefix,tick)
     writer.editor_source="directed"
+
+
+def _type_suffix(writer,value,prefix,tick):
+    """Send only the missing characters to this editor. Never send an Enter key."""
+    from studio_window_writer import dispatch
+    import win32con
+    suffix=value[len(prefix):]
+    if needs_native_editor(suffix):
+        writer.waiting_native=True
+        writer.can_wait=not prefix and not writer.sent_units
+        raise TextOutboxError("特殊字符等待原生输入")
+    # Qt drops a literal LF on the Windows character path. A paragraph
+    # separator inserts a line without invoking the client's send shortcut.
+    units=writer.m.unicode_input_units(suffix.replace("\n","\u2029"))
+    initial=writer.sent_units
+    try:
+        for unit in units:
+            if not _guard(writer,writer.target,tick):
+                raise TextOutboxError("输入时窗口已变化，保留草稿")
+            writer.input_pending=True
+            dispatch(writer.h,win32con.WM_CHAR,unit,1)
+            writer.input_pending=False
+            writer.sent_units+=1
+    except send.Hold:
+        if not writer.input_pending:
+            count=writer.sent_units-initial
+            part=suffix.encode("utf-16-le")[:count*2].decode("utf-16-le","ignore")
+            sent=prefix+part
+            current=fields.editor(writer.target)
+            if sent and current is not None and _normalized(current)==sent:
+                _remember(writer,sent)
+            elif current is None or (not sent and current==""):
+                # No journal claim without a read. Re-check this exact prefix
+                # on the same ticket before a single further character.
+                writer.recheck_chars=len(sent)
+                writer.can_wait=True
+        raise
 
 
 def remove_recorded_text(target,value,valid):
@@ -304,14 +305,17 @@ def _native_stage(writer,before,value,tick):
     if resumed:
         writer.can_wait=False
         if original is None:
-            raise TextOutboxError("复核原稿时等待窗口恢复")
+            return False
         if _normalized(original)!=resumed or not value.startswith(resumed):
             writer.persisted_text=False
             writer.owned_text=""
             raise TextOutboxError("未发原稿已变化，未重写")
         _check_editor(writer,before,True)
         writer.editor_source="native"
+        if getattr(writer,"resume_prefix",0):
+            _remember(writer,resumed)
         if resumed!=value:
+            writer.final_text=value
             if not _guard(writer,t,tick):
                 raise TextOutboxError("正在复核原草稿")
             if background:
@@ -331,6 +335,7 @@ def _native_stage(writer,before,value,tick):
         if not _guard(writer,t,tick):
             raise TextOutboxError("输入时窗口已变化")
         writer.can_wait=False
+        writer.verified_empty=True
         if background:
             _background_write(writer,"",value,tick)
         elif fields.replace_editor(t,"",value):
@@ -368,13 +373,14 @@ def _native_stage(writer,before,value,tick):
         if not suffix:
             return True
         combined=_validate(value+suffix)
+        writer.final_text=combined
         if background:
             _background_write(writer,current,combined,tick)
         elif not fields.replace_editor(t,current,combined):
             raise TextOutboxError("追加前原稿已变化，保留草稿")
-        writer.final_text=value=combined
+        value=combined
         _accept_native(writer,before,current,value,tick)
-        writer.sent_units+=len(suffix.encode("utf-16-le"))//2
+        writer.sent_units=len(value.encode("utf-16-le"))//2
         writer.full_copies=writer.preview_count=0
 
 
@@ -395,91 +401,108 @@ def release_own_text(writer):
     return True
 
 
+def _visual_proof(writer,before,value,tick,*,fresh=False):
+    """Read the complete editor on two fresh frames when Qt exposes no text range."""
+    from types import SimpleNamespace
+    draft=SimpleNamespace(kind="text",text=value)
+    writer.preview_count=writer.full_copies=0
+    start=time.monotonic()
+    end=start+5
+    empty_count=0
+    while time.monotonic()<end:
+        if not _guard(writer,writer.target,tick):
+            raise TextOutboxError("输入时窗口已变化，保留草稿")
+        frame,_=writer.read(with_rows=False)
+        try:
+            same=_retained(writer,frame,before) and writer._preview(frame,draft)
+            if fresh:
+                if not same and writer.m.empty(frame) and frame[873:888,300:336,1].max()<192:
+                    empty_count+=1
+                else:
+                    fresh=False
+        finally:
+            frame.fill(0)
+        if (fresh and empty_count>=2 and time.monotonic()-start>=.20
+                and not writer.input_pending and not writer.click_count):
+            _check_editor(writer,before,False)
+            if fields.editor(writer.target) not in (None,"") or not _guard(writer,writer.target,tick):
+                raise TextOutboxError("输入状态已变化，保留草稿")
+            writer.empty_write=True
+            writer.sent_units=0
+            writer.typed=False
+            writer.can_wait=getattr(writer,"empty_writes",0)<2
+            raise TextOutboxError("微信未接收文字，输入框仍为空")
+        if same:
+            writer.preview_count+=1
+            if writer.preview_count==2:
+                current=fields.editor(writer.target)
+                if current is not None and _normalized(current)!=value:
+                    raise TextOutboxError("全文逐字核验失败，保留草稿")
+                if not _guard(writer,writer.target,tick):
+                    raise TextOutboxError("输入时窗口已变化，保留草稿")
+                writer.full_copies=2
+                return
+        else:
+            writer.preview_count=0
+        if not getattr(writer,"frame_source",None):
+            time.sleep(.06)
+    raise TextOutboxError("双帧全文核验未通过，保留草稿")
+
+
+def _visual_stage(writer,before,value,tick,*,staged):
+    """Use addressed characters and the same double preview as the window writer."""
+    prefix=getattr(writer,"resume_owned","")
+    if staged or prefix:
+        expected=prefix or value
+        if not value.startswith(expected):
+            raise TextOutboxError("原稿与本轮内容不一致，保留草稿")
+        _check_editor(writer,before,True)
+        _visual_proof(writer,before,expected,tick)
+        if getattr(writer,"resume_prefix",0):
+            _remember(writer,expected)
+        if value==expected:
+            writer.editor_source="visual"
+            writer.recovered_text=True
+            return
+    else:
+        if writer.peer is None and (getattr(writer,"after_viewer",False) or getattr(writer,"empty_writes",0)):
+            _editor_click(writer,tick)
+        _check_editor(writer,before,False)
+        if fields.editor(writer.target) not in (None,""):
+            raise TextOutboxError("保留现有草稿")
+        writer.verified_empty=True
+    writer.editor_source="visual"
+    writer.can_wait=False
+    _type_suffix(writer,value,prefix,tick)
+    writer.typed=True
+    _visual_proof(writer,before,value,tick,fresh=not prefix)
+    if prefix:
+        writer.recovered_text=True
+    _remember(writer,value)
+    collect=getattr(writer,"collect",None)
+    suffix=collect(value) if collect else ""
+    if suffix:
+        combined=_validate(value+suffix)
+        writer.final_text=combined
+        _type_suffix(writer,combined,value,tick)
+        _visual_proof(writer,before,combined,tick)
+        _remember(writer,combined)
+
+
 def stage(writer,before,text,*,appended=False):
-    """Paste once. Verify the full native editor text twice on this ticket."""
+    """Keep text off the clipboard. Prove both the source and the complete draft."""
     value=_validate(text)
-    target=writer.target
     writer.text_mode=True
     staged=appended or getattr(writer,"resume_document",False)
+    tick=writer.input_tick
+    if not _guard(writer,writer.target,tick) or not send.idle(background=not writer.wechat_active):
+        raise TextOutboxError("检测到人工操作")
     if staged:
         writer.can_wait=False
-    tick=writer.input_tick
-    def guard():
-        return _guard(writer,target,tick)
-    if not guard() or not send.idle(background=not writer.wechat_active):
-        raise TextOutboxError("检测到人工操作")
-    if getattr(writer,"resume_owned",""):
-        _native_stage(writer,before,value,tick)
-        return tick
-    _check_editor(writer,before,staged)
+    resume=getattr(writer,"resume_owned","")
+    if not resume:
+        _check_editor(writer,before,staged)
     if not staged and _native_stage(writer,before,value,tick):
         return tick
-    if writer.peer is None:
-        _editor_click(writer,tick)
-        time.sleep(.10)
-    _check_editor(writer,before,staged)
-    if not guard():
-        raise TextOutboxError("检测到人工操作")
-    try:
-        with text_lease("\u2063" if staged else value,guard,target.pid) as lease:
-            def directed(key,ctrl=True):
-                _directed_key(writer.h,target.pid,lease.owned,key,TextOutboxError,ctrl=ctrl)
-            if not lease.owned():
-                raise TextOutboxError("剪贴板已变化，未粘贴")
-            writer.can_wait=False
-            if not staged:
-                writer.input_pending=True
-                directed("V")
-                writer.typed=True
-                writer.input_pending=False
-                _remember(writer,value)
-                writer.editor_source="clipboard"
-                writer.sent_units=len(value.encode("utf-16-le"))//2
-                time.sleep(_PASTE_SETTLE)
-            end=time.monotonic()+6
-            while writer.full_copies<2:
-                if time.monotonic()>=end:
-                    raise TextOutboxError("文字预览来源未确认，保留草稿")
-                frame,_=writer.read(with_rows=False)
-                try:
-                    ready=_retained(writer,frame,before)
-                finally:
-                    frame.fill(0)
-                if not ready:
-                    time.sleep(.10)
-                    continue
-                lease.begin_copy()
-                directed("A")
-                time.sleep(.08)
-                directed("C")
-                matched=lease.accept_copy(value,timeout=3.2)
-                if lease.owned():
-                    directed("RIGHT",ctrl=False)
-                if not matched:
-                    raise TextOutboxError("全文逐字核验失败，保留草稿")
-                writer.full_copies+=1
-                writer.preview_count+=1
-                time.sleep(.06)
-            if not lease.owned():
-                raise TextOutboxError("编辑器已变化，保留草稿")
-    except ClipboardLeaseError as exc:
-        if str(exc)=="clipboard_restore_failed":
-            raise TextOutboxError("原剪贴板未恢复，请检查剪贴板") from exc
-        raise TextOutboxError("剪贴板已变化，保留当前内容") from exc
-    if not guard():
-        raise TextOutboxError("输入时窗口已变化，保留草稿")
-    collect=getattr(writer,"collect",None)
-    suffix=collect(value) if collect and not appended else ""
-    if suffix:
-        with text_lease(suffix,guard,target.pid) as lease:
-            _directed_key(writer.h,target.pid,lease.owned,"END",TextOutboxError)
-            _directed_key(writer.h,target.pid,lease.owned,"V",TextOutboxError)
-            time.sleep(.25)
-            writer.sent_units+=len(suffix.encode("utf-16-le"))//2
-        writer.full_copies=writer.preview_count=0
-        writer.final_text=value+suffix
-        _remember(writer,writer.final_text)
-        frame,latest=writer.read(with_rows=True)
-        frame.fill(0)
-        return stage(writer,latest,writer.final_text,appended=True)
+    _visual_stage(writer,before,value,tick,staged=staged)
     return tick

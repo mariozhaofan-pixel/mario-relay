@@ -34,7 +34,7 @@ class ThreadInfo(ctypes.Structure):
                 ("move", wt.HWND), ("caret", wt.HWND), ("rect", wt.RECT)]
 
 
-def window_ready(target,peer=None):
+def window_ready(target,peer=None,*,direct_text=False):
     h = target.hwnd
     if not gui.IsWindow(h) or not gui.IsWindowEnabled(h) or _popup(h) != h:
         return False
@@ -53,7 +53,9 @@ def window_ready(target,peer=None):
                 return False
         elif peer.hwnd!=fg or peer.pid!=target.pid or not capture.verify(peer):
             return False
-    elif fg != h:
+    elif fg != h and not direct_text:
+        # The character path never asks Windows to activate a background
+        # window. Keep the foreground lock interval for attachment dialogs.
         timeout=wt.UINT()
         idle_ms=(win32api.GetTickCount()-win32api.GetLastInputInfo()) % 2**32
         if (not _user.SystemParametersInfoW(0x2000,0,ctypes.byref(timeout),0)
@@ -168,6 +170,11 @@ class WindowWriter(send.Desktop):
         """Only unclicked, acknowledged input can be verified again on this ticket."""
         if not self.can_wait or self.input_pending or self.click_count:
             return None
+        if getattr(self,"recheck_chars",0):
+            if (self.input_tick is not None and win32api.GetLastInputInfo()==self.input_tick
+                    and self.recheck_chars<=len(text)):
+                return self.recheck_chars,self.input_tick
+            return None
         if not self.sent_units and not self.resume_prefix:
             return 0, None
         tick = self.resume_tick if self.resume_prefix else self.input_tick
@@ -206,7 +213,7 @@ class WindowWriter(send.Desktop):
         if gui.GetForegroundWindow() != self.foreground:
             self.unchanged = False
             raise send.Hold("前台变化，已中止输入")
-        if not window_ready(self.target,self.peer):
+        if not window_ready(self.target,self.peer,direct_text=getattr(self,"direct_text",False)):
             raise send.Hold("等待窗口恢复空闲")
         if (self.wechat_active or self.resume_prefix) and win32api.GetLastInputInfo() != self.input_tick:
             raise send.Hold("检测到人工操作")
@@ -250,21 +257,25 @@ class WindowWriter(send.Desktop):
                     or studio_preview.strict_preview(frame, draft.text, self.ocr))
 
     def stage(self, before, text):
-        from studio_text_outbox import needs_paste, stage as paste_stage
-        from studio_fields import editor
+        from studio_text_outbox import needs_full_check, stage as text_stage
         self.text_mode = False
         self.full_copies = 0
         if not isinstance(text,str) or not text.strip() or any(ord(c)<32 and c not in "\r\n\t" for c in text):
             self.can_wait=False
             raise send.Hold("当前内容不能安全输入")
-        if not self.resume_prefix and (getattr(self,"resume_owned","") or needs_paste(text) or self.target.kind=="group"
-                or getattr(self,"resume_document",False)
-                or ((getattr(self,"remember_text",None) or getattr(self,"collect",None))
-                    and editor(self.target) is not None)):
+        journaled=getattr(self,"remember_text",None)
+        if self.resume_prefix and journaled:
+            if not 0<self.resume_prefix<=len(text) or self.resume_tick!=self.input_tick:
+                self.can_wait=False
+                raise send.Hold("草稿来源已变化，保留草稿")
+            self.resume_owned=text[:self.resume_prefix]
+        if journaled or (not self.resume_prefix and (getattr(self,"resume_owned","")
+                or needs_full_check(text) or self.target.kind=="group"
+                or getattr(self,"resume_document",False) or getattr(self,"collect",None))):
             if self.frame_source is not None:
                 from studio_text_echo import native_source
                 self.native_before=native_source(self.target,before,text)
-            return paste_stage(self,before,text)
+            return text_stage(self,before,text)
         if self.resume_prefix:
             if (self.target.kind!="dm" or not 0 < self.resume_prefix <= len(text)
                     or self.resume_tick != self.input_tick):
@@ -336,12 +347,12 @@ class WindowWriter(send.Desktop):
             dispatch(self.h, con.WM_LBUTTONUP, 0, pos)
 
     def confirm(self, before, text):
-        from studio_text_outbox import needs_paste
+        from studio_text_outbox import needs_full_check
         if getattr(self,"native_before",()) and getattr(self,"editor_source",None) in ("directed","native"):
             from studio_text_echo import native_confirm
             if native_confirm(self,before,text):
                 return True
-        if getattr(self, "text_mode", False) and needs_paste(text):
+        if getattr(self, "text_mode", False) and needs_full_check(text):
             import studio_text_echo
             return bool(studio_text_echo.confirm(self, before, text))
         self.clear_rows()

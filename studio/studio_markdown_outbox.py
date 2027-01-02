@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 import studio_send as send
-from studio_image_outbox import _directed_key, _owned_hwnd, _recover_literal_v
+from studio_image_outbox import _owned_hwnd, _paste_action
 from studio_text_outbox import _check_editor, _editor_click, _guard, _retained
 
 
@@ -140,15 +140,11 @@ def deliver_markdown(writer, rows, path, arm, *, staged=False,
                     if not owned():
                         raise MarkdownOutboxError("剪贴板内容需保留，未粘贴文件")
                     writer.markdown_paste_attempted=True
-                    _directed_key(writer.h, target.pid,
-                                  lambda: _guard(writer, target, tick) and owned(),
-                                  "V", MarkdownOutboxError)
+                    _paste_action(writer.h,target.pid,lambda: _guard(writer,target,tick) and owned(),
+                                  MarkdownOutboxError)
                     time.sleep(.42)
                     if not owned():
                         raise MarkdownOutboxError("文件输入时窗口或剪贴板已变化")
-                    if _recover_literal_v(writer,before_editor,tick,lambda: _guard(writer,target,tick),owned):
-                        writer.markdown_paste_attempted=False
-                        raise MarkdownOutboxError("已清除误输入，重新核对文件")
             except ClipboardLeaseError as exc:
                 if str(exc) == "clipboard_restore_failed":
                     raise MarkdownOutboxError("原剪贴板未恢复，请检查剪贴板") from exc
